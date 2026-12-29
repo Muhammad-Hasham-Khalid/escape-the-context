@@ -1,0 +1,102 @@
+/// Draws what lies on the ground: carpet, floor, marble, rugs, holes and the shadows of the cubicles.
+namespace web
+
+const VOID: u32 = 0x0a1414
+const RUG: u32 = 0x7c2430
+const RUG_DARK: u32 = 0x5f1a26
+const RUG_BORDER: u32 = 0xd9a441
+const EDGE: u32 = 0x8fa09a
+const SHADE: u32 = 0x10201c
+const TILE_VARIANTS: f64 = 4.0
+const EDGE_WIDTH: i64 = 2
+const BORDER_WIDTH: i64 = 4
+const SHADOW_HEIGHT: i64 = 7
+const SHADOW_WIDTH: i64 = 4
+const WALL_TILES: i64 = 16
+
+/// The open sides of a tile as bits, the way tools/office_art.py counts them.
+const NORTH: u64 = 1
+const EAST: u64 = 2
+const SOUTH: u64 = 4
+const WEST: u64 = 8
+
+@derive(Copy, Eq)
+pub enum Ground { Void, Gap, Hall, Rug, Lobby, Carpet }
+
+pub fn Office.ground(o: Office, x: i64, y: i64) -> Ground {
+    if y < o.wall_line { return .Void }
+    if o.is_gap(x, y) { return .Gap }
+    if o.is_hall(x, y) { return .Hall }
+    if o.is_rug(x, y) { return .Rug }
+    if o.is_lobby(x, y) { .Lobby } else { .Carpet }
+}
+
+/// Which sides of a tile have a neighbor for which `is_open` holds.
+pub fn sides(x: i64, y: i64, is_open: (i64, i64) -> bool) -> u64 {
+    let open: u64 = 0
+    if is_open(x, y - 1) { open += NORTH }
+    if is_open(x + 1, y) { open += EAST }
+    if is_open(x, y + 1) { open += SOUTH }
+    if is_open(x - 1, y) { open += WEST }
+    open
+}
+
+/// A strip along one side of a tile.
+priv fn strip(side: u64, left: i64, top: i64, width: i64) -> Region {
+    match side {
+        NORTH => Region { x: left, y: top, width: TILE, height: width }
+        EAST => Region { x: left + TILE - width, y: top, width, height: TILE }
+        SOUTH => Region { x: left, y: top + TILE - width, width: TILE, height: width }
+        _ => Region { x: left, y: top, width, height: TILE }
+    }
+}
+
+priv fn Canvas.outline(mut c: Canvas, open: u64, left: i64, top: i64, width: i64, color: u32) {
+    for side in [NORTH, EAST, SOUTH, WEST] { if open & side != 0 { c.fill(strip(side, left, top, width), color, FULL) } }
+}
+
+/// One of the four pictures of a kind of ground. Most tiles are the plain first one.
+priv fn Canvas.ground_tile(mut c: Canvas, o: Office, row: [i64; 4], x: i64, y: i64, left: i64, top: i64) {
+    let variant: i64 = if chance(o.seed, x, y, 3) < 0.5 { 0 } else { (chance(o.seed, x, y, 4) * TILE_VARIANTS).to_i64() }
+    c.picture([row[0] + variant * TILE, row[1], TILE, TILE], left, top, PLAIN)
+}
+
+priv fn Canvas.draw_rug(mut c: Canvas, o: Office, x: i64, y: i64, left: i64, top: i64) {
+    c.fill(Region { x: left, y: top, width: TILE, height: TILE }, RUG, FULL)
+    for i in 0i64..4 { c.fill(Region { x: left + (i * 8 + y * 4) % TILE, y: top + i * 8 + 2, width: 4, height: 4 }, RUG_DARK, FULL) }
+    let open = sides(x, y) { a, b => !o.is_rug(a, b) }
+    c.outline(open, left, top, BORDER_WIDTH + 2, RUG_DARK)
+    c.outline(open, left, top, BORDER_WIDTH, RUG_BORDER)
+    c.outline(open, left, top, EDGE_WIDTH, RUG)
+}
+
+/// Cubicles stand higher than the floor, so they darken it below them and to their right.
+priv fn Canvas.draw_shade(mut c: Canvas, o: Office, x: i64, y: i64, left: i64, top: i64) {
+    if o.is_cubicle(x, y - 1) {
+        c.fill(strip(NORTH, left, top, SHADOW_HEIGHT), SHADE, 70)
+        c.fill(strip(NORTH, left, top, SHADOW_HEIGHT / 2), SHADE, 60)
+    }
+    if o.is_cubicle(x - 1, y) { c.fill(strip(WEST, left, top, SHADOW_WIDTH), SHADE, 70) }
+}
+
+/// Draws the ground of one tile. `left` and `top` are its place in the picture.
+pub fn Canvas.draw_ground(mut c: Canvas, o: Office, x: i64, y: i64, left: i64, top: i64) {
+    match o.ground(x, y) {
+        .Void => c.fill(Region { x: left, y: top, width: TILE, height: TILE }, VOID, FULL)
+        .Gap => c.picture(HOLES[sides(x, y) { a, b => !o.is_gap(a, b) }], left, top, PLAIN)
+        .Rug => c.draw_rug(o, x, y, left, top)
+        .Lobby => c.ground_tile(o, MARBLE, x, y, left, top)
+        .Carpet => c.ground_tile(o, CARPET, x, y, left, top)
+        .Hall => {
+            c.ground_tile(o, FLOOR, x, y, left, top)
+            c.outline(sides(x, y) { a, b => !o.is_hall(a, b) && !o.is_cubicle(a, b) }, left, top, EDGE_WIDTH, EDGE)
+        }
+    }
+    c.draw_shade(o, x, y, left, top)
+}
+
+/// Draws one tile's width of the window wall, standing on the line at `line`.
+pub fn Canvas.draw_window_wall(mut c: Canvas, x: i64, left: i64, line: i64) {
+    let column = x - std.i64.div_floor(x, WALL_TILES) * WALL_TILES
+    c.picture([WINDOW_WALL[0] + column * TILE, WINDOW_WALL[1], TILE, WINDOW_WALL[3]], left, line - WINDOW_WALL[3], PLAIN)
+}

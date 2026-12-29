@@ -1,0 +1,170 @@
+/// Everything that stands on the ground: cubicles, desks, plants, server racks.
+namespace web
+
+/// A picture that stands somewhere. Things with a lower `base` are in front.
+@derive(Copy)
+pub struct Prop { pub part: [i64; 4], pub x: i64, pub y: i64, pub base: i64 }
+
+/// How far things outside of the view can reach into it, in tiles.
+const TALLEST: i64 = 4
+const WIDEST: i64 = 6
+/// The open floor is divided into boxes of this many tiles. Each one holds a group of desks or something else.
+const GROUP_WIDTH: i64 = 5
+const GROUP_HEIGHT: i64 = 3
+/// One thing can stand at the window wall in this many tiles.
+const WALL_SLOT: i64 = 3
+/// Room around the maze for the signs of its columns and rows.
+const MAZE_MARGIN: i64 = 34
+/// The things on a cubicle stand this far above the lower edge of its tile.
+const DESK_HEIGHT: i64 = 12
+/// The same for the high desk of the reception.
+const RECEPTION_HEIGHT: i64 = 25
+
+/// Stands a picture with its middle at `middle` and its lower edge at `base`, in pixels of the office.
+pub fn Prop.standing(part: [i64; 4], middle: i64, base: i64) -> Prop {
+    Prop { part, x: middle - part[2] / 2, y: base - part[3], base }
+}
+
+pub fn Prop.box(p: Prop) -> Region { Region { x: p.x, y: p.y, width: p.part[2], height: p.part[3] } }
+
+priv fn pick(parts: [[i64; 4]], share: f64) -> [i64; 4] { parts[(share * parts.len().to_f64()).to_u64()] }
+
+priv fn FixtureKind.part(kind: FixtureKind) -> [i64; 4] {
+    match kind {
+        .Booth => BOOTH
+        .Chair => CHAIR
+        .Pills => PILLS
+        .Pillar => PILLAR
+        .Reception => RECEPTION
+        .Sofa => SOFA
+        .Computer => COMPUTERS[0]
+        .Phone => PHONES[0]
+        .Planter(size) => PLANTERS[size]
+        .Plant(species) => PLANTS[species]
+    }
+}
+
+pub fn Fixture.prop(f: Fixture) -> Prop {
+    let base = (f.y * TILE.to_f64()).to_i64()
+    let rise = if f.kind == .Computer || f.kind == .Phone { RECEPTION_HEIGHT } else { 0 }
+    Prop { base, ..Prop.standing(f.kind.part(), (f.x * TILE.to_f64()).to_i64(), base - rise) }
+}
+
+priv fn Region.in_pixels(r: Region) -> Region { Region { x: r.x * TILE, y: r.y * TILE, width: r.width * TILE, height: r.height * TILE } }
+
+/// The boxes, in pixels, that no group of desks may cover.
+priv fn Office.clear_boxes(o: Office) -> Vec<Region> {
+    let boxes = [fixture.prop().box() for fixture in o.fixtures]
+    if o.maze_box() is .Some(maze) { boxes.push(maze.in_pixels().grown(MAZE_MARGIN)) }
+    for hall in o.halls { boxes.push(hall.in_pixels()) }
+    for lobby in o.lobbies { boxes.push(lobby.in_pixels()) }
+    boxes
+}
+
+priv fn Prop.is_clear(p: Prop, boxes: Vec<Region>) -> bool {
+    for box in boxes { if p.box().overlaps(box) { return false } }
+    true
+}
+
+/// What stands on the open floor in one box of the grid.
+priv fn Office.group(o: Office, x: i64, y: i64) -> Vec<Prop> {
+    let roll = chance(o.seed, x, y, 11)
+    let share = chance(o.seed, x, y, 12)
+    let left = x * TILE + (chance(o.seed, x, y, 13) * 16.0).to_i64()
+    let base = (y + GROUP_HEIGHT) * TILE - 10
+    let middle = left + 64
+    if roll < 0.56 { return [Prop.standing(pick(PODS, share), middle, base)] }
+    if roll < 0.68 { return [Prop.standing(MEETING, middle, base)] }
+    if roll < 0.78 { return [Prop.standing(RACK, left + 17 + i * 33, base - 16) for i in 0i64..4] }
+    if roll < 0.88 { return [Prop.standing(SOFA, middle, base - 14), Prop.standing(pick(PLANTS, share), left + 8, base - 14)] }
+    [Prop.standing(COPIER, middle, base - 10), Prop.standing(pick(BINS, share), left + 14, base - 8), Prop.standing(CABINET, left + 112, base - 12), Prop.standing(CABINET, left + 140, base - 12)]
+}
+
+/// What stands in the aisle beside a group.
+priv fn Office.aisle_thing(o: Office, x: i64, y: i64) -> Option<Prop> {
+    let roll = chance(o.seed, x, y, 21)
+    if roll > 0.5 { return .None }
+    let part = if roll < 0.3 { pick(PLANTS, chance(o.seed, x, y, 22)) } else { pick(BINS, chance(o.seed, x, y, 22)) }
+    .Some(Prop.standing(part, (x + GROUP_WIDTH) * TILE - 6, (y + GROUP_HEIGHT) * TILE - 14))
+}
+
+/// What stands at the window wall.
+priv fn Office.wall_thing(o: Office, x: i64) -> Vec<Prop> {
+    let roll = chance(o.seed, x, 0, 31)
+    let left = x * TILE + 8
+    let line = o.wall_line * TILE
+    let base = line + 14
+    if roll < 0.14 { return [Prop.standing(ELEVATOR, left + 40, line)] }
+    if roll < 0.32 { return [Prop.standing(CABINET, left + 14 + i * 28, base) for i in 0i64..3] }
+    if roll < 0.44 { return [Prop.standing(RACK, left + 16 + i * 32, base) for i in 0i64..2] }
+    if roll < 0.56 { return [Prop.standing(COOLER, left + 20, base), Prop.standing(BINS[2], left + 48, base)] }
+    if roll < 0.68 { return [Prop.standing(SHELF, left + 16, base), Prop.standing(SHELF, left + 48, base)] }
+    if roll < 0.76 { return [Prop.standing(COPIER, left + 36, base)] }
+    if roll < 0.82 { return [Prop.standing(MAILBOXES, left + 30, base)] }
+    if roll < 0.92 { return [Prop.standing(pick(PLANTS, chance(o.seed, x, 0, 32)), left + 30, base)] }
+    []
+}
+
+/// The thing on the desk of a cubicle. Most have a computer.
+priv fn desk_thing(roll: f64, share: f64) -> Option<[i64; 4]> {
+    if roll < 0.4 { return .Some(pick(COMPUTERS, share)) }
+    if roll < 0.5 { return .Some(pick(LAPTOPS, share)) }
+    if roll < 0.58 { return .Some(pick(PHONES, share)) }
+    if roll < 0.66 { return .Some(pick(BOOKS, share)) }
+    if roll < 0.76 { return .Some(PAPERS) }
+    if roll < 0.82 { return .Some(MUG) }
+    if roll < 0.86 { return .Some(COFFEE) }
+    if roll < 0.93 { .Some(PLANTERS[1]) } else { .None }
+}
+
+/// The walls of the maze.
+priv fn Office.add_cubicle(o: Office, mut props: Vec<Prop>, x: i64, y: i64) {
+    let middle = x * TILE + TILE / 2
+    let base = (y + 1) * TILE
+    let open = sides(x, y) { a, b => !o.is_cubicle(a, b) }
+    props.push(Prop.standing(CUBICLES[open], middle, base))
+    // A hole must be easy to see, so nothing stands in front of one.
+    if o.is_gap(x, y - 1) { return }
+    if desk_thing(chance(o.seed, x, y, 51), chance(o.seed, x, y, 52)) is .Some(part) {
+        // It comes right after its desk, but before the next row.
+        props.push(Prop { base: base + 1, ..Prop.standing(part, middle, base - DESK_HEIGHT) })
+    }
+}
+
+/// The things of the maze itself: exits and the red chair.
+priv fn Office.add_places(o: Office, mut props: Vec<Prop>) {
+    let .Some(level) = o.maze else { return }
+    for y in 0..level.height() {
+        for x in 0..level.width() {
+            if level.is_exit(engine.Point { x, y }) { props.push(Prop.standing(BOOTH, x * TILE + 16, y * TILE + 28)) }
+        }
+    }
+    if level.chair is .Some(chair) { props.push(Prop.standing(CHAIR, chair.x * TILE + 16, chair.y * TILE + 25)) }
+}
+
+priv fn is_first(x: i64, size: i64) -> bool { x == std.i64.div_floor(x, size) * size }
+
+/// Desks and other things on the open floor and at the wall.
+priv fn Office.add_open_floor(o: Office, mut props: Vec<Prop>, tiles: Region) {
+    let boxes = o.clear_boxes()
+    for x in tiles.x..tiles.x + tiles.width {
+        if is_first(x, WALL_SLOT) { for prop in o.wall_thing(x) { if prop.is_clear([f.prop().box() for f in o.fixtures]) { props.push(prop) } } }
+        for y in std.num.max(tiles.y, o.wall_line + 1)..tiles.y + tiles.height {
+            if !is_first(x, GROUP_WIDTH) || !is_first(y - o.wall_line - 1, GROUP_HEIGHT) { continue }
+            for prop in o.group(x, y) { if prop.is_clear(boxes) { props.push(prop) } }
+            if o.aisle_thing(x, y) is .Some(thing) { if thing.is_clear(boxes) { props.push(thing) } }
+        }
+    }
+}
+
+/// Everything that can be seen in a box of tiles, from the back to the front.
+pub fn Office.props(o: Office, tiles: Region) -> Vec<Prop> {
+    let props = [fixture.prop() for fixture in o.fixtures]
+    o.add_open_floor(mut props, Region { x: tiles.x - WIDEST, y: tiles.y - TALLEST, width: tiles.width + WIDEST * 2, height: tiles.height + TALLEST * 2 })
+    if o.maze_box() is .Some(maze) {
+        for y in 0..maze.height { for x in 0..maze.width { if o.is_cubicle(x, y) { o.add_cubicle(mut props, x, y) } } }
+    }
+    o.add_places(mut props)
+    props.sort_by_key { prop => prop.base }
+    props
+}

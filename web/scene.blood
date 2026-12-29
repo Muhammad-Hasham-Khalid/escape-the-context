@@ -1,0 +1,315 @@
+/// The picture behind the panels: the office, which stands still, and what moves in it.
+namespace web
+
+const CODE: u32 = 0x4dff88
+const CODE_BRIGHT: u32 = 0xd8ffe2
+const SHADOW: u32 = 0x14210f
+const MIST: u32 = 0x9fbfae
+const PLAQUE: u32 = 0x2c4a44
+const PLAQUE_LIGHT: u32 = 0x5f8a7c
+const PLAQUE_DARK: u32 = 0x12201e
+const CREAM: u32 = 0xeafff0
+
+/// How far the signs of the columns and rows are from the maze.
+const SIGN_DISTANCE: i64 = 18
+const GLYPH_WIDTH: i64 = 6
+const GLYPH_HEIGHT: i64 = 16
+/// The glass in the picture of the window wall, from its upper edge.
+const GLASS_TOP: i64 = 14
+const GLASS_HEIGHT: i64 = 54
+/// How many drops of code fall behind the windows of one tile.
+const DROPS: u64 = 2
+/// The lights of a server rack: columns, rows, and the place of the first one.
+const LIGHT_COLUMNS: i64 = 3
+const LIGHT_ROWS: i64 = 8
+const LIGHT_X: i64 = 19
+const LIGHT_Y: i64 = 14
+/// A phone rings for this part of this many seconds.
+const RING_EVERY: f64 = 2.4
+const RINGING_SHARE: f64 = 0.45
+/// Things of this height can turn into code for a moment.
+const GLITCH_HEIGHT: i64 = 36
+/// A thing flickers into code once in this many seconds, for this long.
+const GLITCH_EVERY: f64 = 5.0
+const GLITCH_SECONDS: f64 = 0.7
+const GHOST_OPACITY: f64 = 150.0
+/// The middle of the home page's lobby, in tiles.
+const HOME_FOCUS: [i64; 2] = [2, 0]
+
+/// What the game wants to see in the office now.
+pub struct Cast {
+    pub zeo: Option<Actor>
+    pub ghost: Option<Actor>
+    /// Where Zeo walked with the last prompt.
+    pub trail: Vec<engine.Point>
+    /// The way that Zeo will repeat.
+    pub rut: Option<engine.Direction>
+    /// How thick the mist is, from 0 to FULL.
+    pub mist: u32
+    /// Without glitches and anything else that jumps.
+    pub is_calm: bool
+}
+
+pub struct Scene {
+    pub office: Office
+    /// The part of the picture that no panel covers. The maze stands in its middle.
+    window: Region
+    camera_x: i64
+    camera_y: i64
+    backdrop: Vec<u32>
+    props: Vec<Prop>
+    /// The tiles in view with a window that nothing stands in front of, and those without a floor.
+    windows: Vec<engine.Point>
+    gaps: Vec<engine.Point>
+    is_stale: bool
+}
+
+pub fn Scene.new() -> Scene {
+    Scene {
+        office: Office.lobby(), window: Region { x: 0, y: 0, width: 0, height: 0 }, camera_x: 0, camera_y: 0
+        backdrop: [], props: [], windows: [], gaps: [], is_stale: true
+    }
+}
+
+pub fn Scene.visit(mut s: Scene, id: u64) {
+    s.office = Office.of(id)
+    s.is_stale = true
+}
+
+pub fn Scene.look_through(mut s: Scene, window: Region) {
+    if s.window == window { return }
+    s.window = window
+    s.is_stale = true
+}
+
+/// The picture has a new size or the atlas arrived.
+pub fn Scene.forget(mut s: Scene) { s.is_stale = true }
+
+priv fn Scene.aim(mut s: Scene) {
+    let focus: [i64; 2] = if s.office.maze_box() is .Some(maze) { [maze.width * TILE / 2, maze.height * TILE / 2] }
+        else { [HOME_FOCUS[0] * TILE, HOME_FOCUS[1] * TILE] }
+    s.camera_x = focus[0] - s.window.x - s.window.width / 2
+    s.camera_y = focus[1] - s.window.y - s.window.height / 2
+}
+
+priv fn Scene.tiles_in_view(s: Scene, c: Canvas) -> Region {
+    let left = std.i64.div_floor(s.camera_x, TILE)
+    let top = std.i64.div_floor(s.camera_y, TILE)
+    Region { x: left, y: top, width: c.width / TILE + 2, height: c.height / TILE + 2 }
+}
+
+priv fn Scene.find_moving_tiles(mut s: Scene, tiles: Region) {
+    s.windows = []
+    s.gaps = []
+    for x in tiles.x..tiles.x + tiles.width {
+        let pane = engine.Point { x: x * TILE, y: s.office.wall_line * TILE - WINDOW_WALL[3] + GLASS_TOP }
+        if !s.is_covered(pane) { s.windows.push(pane) }
+        for y in tiles.y..tiles.y + tiles.height { if s.office.is_gap(x, y) { s.gaps.push(engine.Point { x, y }) } }
+    }
+}
+
+priv fn Scene.is_covered(s: Scene, pane: engine.Point) -> bool {
+    let glass = Region { x: pane.x, y: pane.y, width: TILE, height: GLASS_HEIGHT }
+    for prop in s.props { if prop.box().overlaps(glass) { return true } }
+    false
+}
+
+/// Draws everything that stands still, once.
+priv fn Scene.prepare(mut s: Scene, mut c: Canvas) {
+    s.aim()
+    let tiles = s.tiles_in_view(c)
+    for y in tiles.y..tiles.y + tiles.height {
+        for x in tiles.x..tiles.x + tiles.width { c.draw_ground(s.office, x, y, x * TILE - s.camera_x, y * TILE - s.camera_y) }
+    }
+    for x in tiles.x..tiles.x + tiles.width { c.draw_window_wall(x, x * TILE - s.camera_x, s.office.wall_line * TILE - s.camera_y) }
+    s.props = s.office.props(tiles)
+    for prop in s.props { c.picture(prop.part, prop.x - s.camera_x, prop.y - s.camera_y, PLAIN) }
+    s.find_moving_tiles(tiles)
+    s.draw_signs(mut c)
+    s.backdrop = c.pixels_now()
+    s.is_stale = !c.has_atlas()
+}
+
+/// Writes letters from A to M or digits on a small sign, with its middle at `x`, `y`.
+priv fn draw_sign(mut c: Canvas, letters: Vec<i64>, x: i64, y: i64) {
+    let width = letters.len().to_i64() * LETTER_WIDTH + 8
+    let box = Region { x: x - width / 2, y: y - 7, width, height: 14 }
+    c.fill(box.grown(1), PLAQUE_DARK, 256)
+    c.fill(box, PLAQUE, 256)
+    c.fill(Region { height: 2, ..box }, PLAQUE_LIGHT, 256)
+    for i in 0..letters.len() {
+        let part: [i64; 4] = [LETTERS[0] + letters[i] * LETTER_WIDTH, LETTERS[1], LETTER_WIDTH, LETTERS[3]]
+        c.picture(part, box.x + 4 + i.to_i64() * LETTER_WIDTH, y - 9, Look { tint: CREAM, tint_amount: 256, ..PLAIN })
+    }
+}
+
+/// The digits come after the letters A to M in the atlas.
+priv fn digits(number: i64) -> Vec<i64> { if number < 10 { [13 + number] } else { [13 + number / 10, 13 + number % 10] } }
+
+/// Names the columns and rows, so that "Zeo is at B8" can be found.
+priv fn Scene.draw_signs(s: Scene, mut c: Canvas) {
+    let .Some(maze) = s.office.maze_box() else { return }
+    for x in 0..maze.width { draw_sign(mut c, [x], x * TILE + TILE / 2 - s.camera_x, -SIGN_DISTANCE - s.camera_y) }
+    for y in 0..maze.height { draw_sign(mut c, digits(y + 1), -SIGN_DISTANCE - s.camera_x, y * TILE + TILE / 2 - s.camera_y) }
+}
+
+priv fn Scene.draw_glyph(s: Scene, mut c: Canvas, glyph: u64, x: i64, y: i64, color: u32, opacity: u32) {
+    let part: [i64; 4] = [GLYPHS[0] + (glyph % GLYPH_COUNT).to_i64() * GLYPH_WIDTH, GLYPHS[1], GLYPH_WIDTH, GLYPH_HEIGHT]
+    c.picture(part, x - s.camera_x, y - s.camera_y, Look { tint: color, tint_amount: 256, opacity, ..PLAIN })
+}
+
+/// The world is made of code, and it shows where the floor is gone.
+priv fn Scene.draw_gap(s: Scene, mut c: Canvas, x: i64, y: i64, time: f64) {
+    for i in 0u64..3 {
+        let fall = std.f64.fract(time * 0.7 + chance(s.office.seed, x, y, 60 + i))
+        let glyph = (time * 6.0).to_u64() + i * 7 + (x * 5 + y * 3).to_u64()
+        let light = (std.f64.sin(fall * std.f64.PI) * 256.0).to_u32()
+        s.draw_glyph(mut c, glyph, x * TILE + 6 + i.to_i64() * 7, y * TILE + 1 + (fall * 12.0).to_i64(), CODE, light)
+    }
+}
+
+/// Code rains over the city.
+priv fn Scene.draw_rain(s: Scene, mut c: Canvas, pane: engine.Point, time: f64) {
+    for i in 0..DROPS {
+        let fall = std.f64.fract(time * 0.16 + chance(s.office.seed, pane.x, 0, 70 + i))
+        let light = std.f64.sin(fall * std.f64.PI) * 0.75
+        let x = pane.x + 8 + i.to_i64() * 12
+        let y = pane.y + (fall * (GLASS_HEIGHT - GLYPH_HEIGHT).to_f64()).to_i64()
+        s.draw_glyph(mut c, (time * 5.0).to_u64() + i * 11 + (pane.x + 90000).to_u64() / 32, x, y, CODE, amount(light))
+    }
+}
+
+/// The lights of a server rack blink, each at its own times.
+priv fn Scene.draw_lights(s: Scene, mut c: Canvas, rack: Prop, time: f64) {
+    for row in 0..LIGHT_ROWS {
+        for column in 0..LIGHT_COLUMNS {
+            if chance((time * 4.0).to_u64(), rack.x + column, rack.y + row, 90) < 0.5 { continue }
+            let light = Region { x: rack.x + LIGHT_X + column * 3 - s.camera_x, y: rack.y + LIGHT_Y + row * 6 - s.camera_y, width: 2, height: 2 }
+            c.fill(light, CODE, FULL)
+        }
+    }
+}
+
+/// Short lines jump beside the phone booth while its phone rings.
+priv fn Scene.draw_ringing(s: Scene, mut c: Canvas, booth: Prop, time: f64) {
+    if std.f64.fract(time / RING_EVERY) > RINGING_SHARE { return }
+    let jump = (time * 16.0).to_i64() % 2
+    let y = booth.y + 6 - s.camera_y
+    for i in 0i64..3 {
+        let left = booth.x - 9 - jump - s.camera_x
+        let right = booth.x + booth.part[2] + 3 + jump - s.camera_x
+        c.fill(Region { x: left, y: y + i * 6, width: 6, height: 2 }, CODE_BRIGHT, FULL)
+        c.fill(Region { x: right, y: y + i * 6, width: 6, height: 2 }, CODE_BRIGHT, FULL)
+    }
+}
+
+priv fn Scene.draw_office_effects(s: Scene, mut c: Canvas, time: f64) {
+    for pane in s.windows { s.draw_rain(mut c, pane, time) }
+    for tile in s.gaps { s.draw_gap(mut c, tile.x, tile.y, time) }
+    for prop in s.props {
+        if prop.part == RACK { s.draw_lights(mut c, prop, time) }
+        if prop.part == BOOTH { s.draw_ringing(mut c, prop, time) }
+    }
+}
+
+/// Now and then a desk or a plant shows what it is made of.
+priv fn Scene.draw_glitch(s: Scene, mut c: Canvas, time: f64) {
+    let turn = std.f64.floor(time / GLITCH_EVERY)
+    let age = time - turn * GLITCH_EVERY
+    if age > GLITCH_SECONDS || s.props.is_empty() { return }
+    let tall = [prop for prop in s.props if prop.part[3] > GLITCH_HEIGHT && prop.box().overlaps(Region { x: s.camera_x, y: s.camera_y, width: c.width, height: c.height })]
+    if tall.is_empty() { return }
+    let prop = tall[(chance(s.office.seed, turn.to_i64(), 0, 80) * tall.len().to_f64()).to_u64()]
+    let is_lit = std.f64.fract(age * 9.0) < 0.7
+    if !is_lit { return }
+    c.picture(prop.part, prop.x - s.camera_x, prop.y - s.camera_y, Look { tint: 0x06180c, tint_amount: 225, is_solid_only: true, ..PLAIN })
+    for y in 0..prop.part[3] / GLYPH_HEIGHT {
+        for x in 0..prop.part[2] / 9 {
+            if chance(turn.to_u64(), x, y, 81) < 0.55 {
+                s.draw_glyph(mut c, (x * 11 + y * 5).to_u64() + (age * 14.0).to_u64(), prop.x + x * 9 + 2, prop.y + y * GLYPH_HEIGHT, CODE, 220)
+            }
+        }
+    }
+}
+
+priv fn Scene.draw_trail(s: Scene, mut c: Canvas, trail: Vec<engine.Point>) {
+    for i in 0..trail.len() {
+        let x = trail[i].x * TILE + TILE / 2 - s.camera_x
+        let y = trail[i].y * TILE + STANDING_LINE - s.camera_y
+        c.ellipse(x - 4, y - 5, 2, 1, SHADOW, 110)
+        c.ellipse(x + 4, y, 2, 1, SHADOW, 110)
+    }
+}
+
+/// Two grooves in the floor: the next walk goes this way, whatever the prompt says.
+priv fn Scene.draw_rut(s: Scene, mut c: Canvas, actor: Actor, direction: engine.Direction) {
+    let step = direction.step()
+    let reach: i64 = 44
+    let x = actor.x - s.camera_x
+    let y = actor.y - 4 - s.camera_y
+    for side in [-6i64, 6] {
+        let left = x + std.num.min(step.x * reach, 0) + (if step.x == 0 { side } else { 0 })
+        let top = y + std.num.min(step.y * reach, 0) + (if step.y == 0 { side } else { 0 })
+        let long = Region { x: left, y: top, width: std.num.max(step.x * reach, -step.x * reach) + 3, height: std.num.max(step.y * reach, -step.y * reach) + 3 }
+        c.fill(long, SHADOW, 150)
+    }
+}
+
+priv fn Scene.draw_figure(s: Scene, mut c: Canvas, actor: Actor, look: Look) {
+    let box = actor.box()
+    let screen = Region { x: box.x - s.camera_x, y: box.y - s.camera_y, ..box }
+    // A falling figure goes behind the front edge of the hole.
+    c.limit(if actor.sunk > 0 { Region { height: ZEO_FEET + 2, ..screen } } else { Region { y: screen.y - 20, height: screen.height + 20, ..screen } })
+    if actor.sunk == 0 { c.ellipse(actor.x - s.camera_x, actor.y - s.camera_y, 11, 3, SHADOW, look.opacity / 3) }
+    c.picture(actor.part(), screen.x, screen.y + actor.sunk - actor.lift, look)
+    c.limit(c.area())
+}
+
+/// Draws Zeo and then once more what stands in front.
+priv fn Scene.draw_zeo(s: Scene, mut c: Canvas, zeo: Actor) {
+    if zeo.is_hidden { return }
+    s.draw_figure(mut c, zeo, PLAIN)
+    let box = zeo.box()
+    c.limit(Region { x: box.x - s.camera_x, y: box.y - s.camera_y, ..box })
+    for prop in s.props {
+        if prop.base > zeo.y && prop.box().overlaps(box) {
+            c.picture(prop.part, prop.x - s.camera_x, prop.y - s.camera_y, Look { is_solid_only: true, ..PLAIN })
+        }
+    }
+    c.limit(c.area())
+}
+
+/// Where Zeo thinks it is: a green outline of itself, also in the middle of a wall. On the same tile it is only a ring.
+priv fn Scene.draw_ghost(s: Scene, mut c: Canvas, ghost: Actor, zeo: Actor, time: f64, is_calm: bool) {
+    let x = ghost.x - s.camera_x
+    let y = ghost.y - s.camera_y
+    c.ellipse(x, y, 15, 5, CODE, 120)
+    c.ellipse(x, y, 11, 3, SHADOW, 120)
+    if ghost.x == zeo.x && ghost.y == zeo.y { return }
+    let flicker = if is_calm { 0.0 } else { std.f64.sin(time * 5.0) * 30.0 }
+    let glow = Look { tint: CODE, tint_amount: 256, opacity: (GHOST_OPACITY + flicker).to_u32() / 2, ..PLAIN }
+    for shift in [[-1i64, 0i64], [1i64, 0i64], [0i64, -1i64]] {
+        s.draw_figure(mut c, Actor { x: ghost.x + shift[0], y: ghost.y + shift[1], ..ghost }, glow)
+    }
+    s.draw_figure(mut c, ghost, Look { tint: 0x0c5a32, tint_amount: 150, opacity: 200, ..PLAIN })
+}
+
+priv fn Scene.draw_cast(s: Scene, mut c: Canvas, cast: Cast, time: f64) {
+    s.draw_trail(mut c, cast.trail)
+    let .Some(zeo) = cast.zeo else { return }
+    if cast.rut is .Some(direction) { s.draw_rut(mut c, zeo, direction) }
+    let is_ghost_behind = if cast.ghost is .Some(ghost) { ghost.y <= zeo.y } else { false }
+    if cast.ghost is .Some(ghost) && is_ghost_behind { s.draw_ghost(mut c, ghost, zeo, time, cast.is_calm) }
+    s.draw_zeo(mut c, zeo)
+    if cast.ghost is .Some(ghost) && !is_ghost_behind { s.draw_ghost(mut c, ghost, zeo, time, cast.is_calm) }
+}
+
+/// Draws one frame. `time` stands still for players who want less motion.
+pub fn Scene.draw(mut s: Scene, mut c: Canvas, cast: Cast, time: f64) {
+    if s.is_stale { s.prepare(mut c) }
+    c.restore(s.backdrop)
+    s.draw_office_effects(mut c, time)
+    if !cast.is_calm { s.draw_glitch(mut c, time) }
+    s.draw_cast(mut c, cast, time)
+    if cast.mist > 0 { c.fill(c.area(), MIST, cast.mist) }
+}

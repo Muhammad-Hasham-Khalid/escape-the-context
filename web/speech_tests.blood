@@ -1,0 +1,51 @@
+namespace web
+
+fn has_gap(text: str) -> bool { text.contains("{") || text.contains("}") || text.contains("**") }
+
+test "every prompt of every level is a full sentence without gaps" {
+    for id in 1..=engine.LEVEL_COUNT {
+        for card in engine.Level.load(id).cards {
+            let text = prompt_text(card, id)
+            assert !has_gap(text) && text.len() > 5
+            assert text.byte(0) < 'a'
+        }
+    }
+}
+
+test "the words that show which pattern acts are in the prompts" {
+    let sides = prompt_text(engine.card_named("your-left-3-only") ?? engine.Card { action: .Look, cost: 0 }, 1)
+    assert sides == "Walk only 3 tiles to the left."
+    let not = prompt_text(engine.card_named("not-east") ?? engine.Card { action: .Look, cost: 0 }, 3)
+    assert not == "East is not the way."
+}
+
+test "a reply says what Zeo claims, with the clue marked" {
+    let run = engine.Run.new(1)
+    assert run.send(run.level.cards[0])
+    let lines = reply_lines(run.sent[0], 1)
+    assert lines.len() >= 1
+    for line in lines { assert !has_gap(plain(line)) }
+}
+
+test "every reply of a whole run is without gaps, for every level and every card" {
+    for id in 1..=engine.LEVEL_COUNT {
+        let level = engine.Level.load(id)
+        let broken: Vec<str> = []
+        for card in level.cards {
+            let run = engine.Run.new(id)
+            while run.send(card) {
+                let turn = run.sent.len()
+                for line in reply_lines(run.sent[turn - 1], turn) { if has_gap(plain(line)) { broken.push(line.clone()) } }
+            }
+        }
+        assert broken.is_empty()
+    }
+}
+
+test "clues become bold text" {
+    assert bold("Yes, **north**.") == "Yes, <b>north</b>."
+}
+
+test "a tile has the letter of its column and the number of its row" {
+    assert tile_name(engine.Point { x: 1, y: 7 }) == "B8"
+}

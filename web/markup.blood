@@ -1,0 +1,36 @@
+/// Small pieces of the pages. The browser shows them as HTML. A `data-act` is what `Game.act` gets on a press.
+/// All words come from this game, so nothing needs escaping.
+namespace web
+
+/// A picture from the atlas, `zoom` times as large.
+pub fn icon(part: [i64; 4], zoom: i64) -> str {
+    let place = "background-position:-${part[0] * zoom}px -${part[1] * zoom}px;background-size:${ATLAS_WIDTH * zoom}px"
+    "<i class=\"icon\" style=\"width:${part[2] * zoom}px;height:${part[3] * zoom}px;$place\"></i>"
+}
+
+pub fn zeo_icon(zoom: i64) -> str { icon(Actor.standing(engine.Point { x: 0, y: 0 }).part(), zoom) }
+
+pub fn button(act: str, look: view str, words: str) -> str { "<button type=\"button\" class=\"$look\" data-act=\"$act\">$words</button>" }
+
+/// The button that gets the keyboard focus when it appears.
+pub fn main_button(act: str, words: str) -> str { "<button type=\"button\" class=\"button is-main\" data-act=\"$act\" data-focus>$words</button>" }
+
+pub fn mute_button(is_muted: bool, look: view str) -> str { button("mute", look, if is_muted { "Sound is off" } else { "Sound is on" }) }
+
+/// The header of every page but the first.
+pub fn top_bar(title: str, left: str, right: str) -> str {
+    "<header class=\"bar\"><nav>$left</nav><h1 tabindex=\"-1\">$title</h1><nav>$right</nav></header>"
+}
+
+pub fn footer() -> str { "<footer>$FOOTER ${button("credits", "link", "Art and sound credits")}</footer>" }
+
+/// The browser puts the route into the address, so that the back button works. `look` is a class in style.css.
+pub struct PageHead { pub route: str, pub title: str, pub look: str }
+
+pub fn PageHead.page(head: PageHead, inside: str) -> str {
+    "<main class=\"${head.look}\" data-route=\"${head.route}\" data-title=\"${head.title}\">$inside</main>"
+}
+
+pub fn dialog(title: view str, inside: str) -> str {
+    "<dialog aria-labelledby=\"sheet-title\"><header><h2 id=\"sheet-title\" tabindex=\"-1\">$title</h2>${button("close", "button is-small", "Close")}</header>$inside</dialog>"
+}

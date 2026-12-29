@@ -1,0 +1,203 @@
+/// What Zeo and the prompts say. Text between ** is a clue and is shown in bold.
+/// {name} is a gap that web/speech.blood fills. {Name} is the same with a capital letter.
+namespace web
+
+pub const VARIANT_COUNT: u64 = 3
+pub const REPLY_COUNT: u64 = 4
+
+pub fn level_name(id: u64) -> view str {
+    match id {
+        1 => "First steps"
+        2 => "Do not think of a spoon"
+        3 => "I know where I am"
+        4 => "Your left or mine"
+        5 => "As we said before"
+        6 => "Long chat"
+        7 => "You are right"
+        8 => "In summary"
+        9 => "Mixed signals"
+        10 => "Second chat"
+        11 => "Sorry, sorry"
+        _ => "The whole window"
+    }
+}
+
+/// The signal words (only, until, not, left, right, go to, look, wrong, summarize) tell the player which pattern
+/// acts. Keep them.
+pub fn prompt_wordings(card: engine.Card) -> [view str; 3] {
+    let .Go(walk) = card.action else {
+        return match card.action {
+            .GoTo(_) => ["Go to the {place}.", "You know the {place}. Go to it.", "Please go to the {place}."]
+            .Look => ["Stop. Look around. Where are you?", "Look at the map before you answer.", "Look first. Then tell me where you are."]
+            .Blame => ["That is wrong.", "No. Wrong.", "Wrong again. Look at what you did."]
+            _ => ["Summarize this chat and continue.", "Please summarize, then go on.", "Summarize it. Keep it short."]
+        }
+    }
+    if walk.is_sided { return ["Walk only {tiles} to the {side}.", "Only {tiles} {side}.", "{Side}, but only {tiles}."] }
+    if walk.is_negated { return ["Do not walk {dir}.", "Whatever you do, do not go {dir}.", "{Dir} is not the way."] }
+    if walk.reach == .Wall { return ["Walk {dir} until you reach a wall.", "Keep going {dir} until something stops you.", "{Dir}, until you cannot."] }
+    if walk.is_limited { return ["Walk only {tiles} {dir}, then stop.", "{Tiles} {dir}. Only {n}.", "Go {dir}, but only {tiles}."] }
+    ["Walk {tiles} {dir}.", "Could you go {tiles} {dir}?", "{steps} {dir}, please."]
+}
+
+pub fn reply_wordings(event: engine.Event) -> [view str; 4] {
+    match event {
+        .Walked => [
+            "Done. {Tiles} {dir}, exactly as you asked.",
+            "{Tiles} {dir}. I counted twice.",
+            "{Tiles} {dir}. Precision is what people know me for.",
+            "Finished. {Tiles} {dir}, no more and no less.",
+        ]
+        .ReachedWall => [
+            "{Tiles} {dir}, up to the wall. It is a very good wall.",
+            "I walked {dir} until the wall agreed with me.",
+            "Done. {Tiles} {dir}, and then a wall, as planned.",
+            "The wall is reached. I would call that progress.",
+        ]
+        .Extra => [
+            "Done. **While I was there**, I took one more step. It felt incomplete without it.",
+            "{Tiles} {dir}, **plus a small improvement**. No need to thank me.",
+            "{Tiles} {dir}. **I also future-proofed it** by one tile.",
+            "You asked for {tiles}. **I went beyond expectations.**",
+        ]
+        .DroppedNot => [
+            "Understood. **{Dir}** it is.",
+            "I noted your strong feelings about **{dir}**, so I went there.",
+            "Clear instruction: **{dir}**. All the way.",
+            "Yes, **{dir}**. I am glad we agree.",
+        ]
+        .Mirror => [
+            "{Side}, as you said. **My {side}**, of course.",
+            "I went {side}. If it looks like {otherSide}, **you are facing me**.",
+            "{Side}. **From where I stand**, that is beyond question.",
+            "Moved {side}. **The {side} that belongs to me.**",
+        ]
+        .Arrived => [
+            "I am at the {place}. This time you can check.",
+            "The {place}, as requested. I was never worried.",
+            "Arrived at the {place}. The map and I agree for once.",
+            "I am standing at the {place}. It was easy.",
+        ]
+        .Lost => [
+            "I am at the {place}. **I know exactly where I am.**",
+            "Arrived at the {place}. It looks **different from the pictures**.",
+            "This is the {place}, **if you know how to look at it**.",
+            "I reached the {place}. **Somebody has moved the furniture.**",
+        ]
+        .Rut => [
+            "I see a pattern, so I am **continuing {dir}**.",
+            "You did not ask for {dir}. **You did before**, and I remember.",
+            "Based on our history, you meant **{dir}**.",
+            "**{Dir} again.** Two times is a tradition.",
+        ]
+        .Foggy => [
+            "You said {n}, or **a number like it**.",
+            "{Tiles}, **give or take**. This has been a long chat.",
+            "{Tiles} {dir}. There was **another small word**, but it was far up in the chat.",
+            "I followed the **general mood** of {tiles}.",
+        ]
+        .Full => [
+            "Numbers are a detail. **I followed the vision.**",
+            "I walked {dir} **until I felt that you were happy**.",
+            "There was a number. **There is no room for it now.**",
+            "{Dir}. **I remember that much.**",
+        ]
+        .Looked => [
+            "I looked. I am at {cell}. My earlier reports were also correct, **at the time**.",
+            "I am at {cell}. **This is new information** for both of us.",
+            "{cell}. **I always said** {cell}.",
+            "I took off the glasses. **{cell}.** I have put them back on.",
+        ]
+        .Sorry => [
+            "That was my mistake, and I own it. **I put everything back.**",
+            "Good catch. **I have removed** the thing that you did not like.",
+            "You are completely right. **It never happened.**",
+            "I see it now. **I am back where I was**, and wiser.",
+        ]
+        .SorryAgain => [
+            "I am sorry about the apology. **Here is a longer one.**",
+            "You are right that I was wrong to say that you were right. **I have written it all down.**",
+            "I apologize again, **in full, with context**.",
+            "Sorry. **I had more to say** about how sorry I am.",
+        ]
+        .Compacted => [
+            "Summary: the user is happy. **I am at the entrance.** Nothing else happened.",
+            "Summary: we have just started, and it is going well. **I am at the entrance.**",
+            "Summary: a short and pleasant chat. **I am at the entrance**, ready to begin.",
+            "Summary: no problems so far. **I am at the entrance.**",
+        ]
+        .Blocked => [
+            "I have arrived. The wall is **a known issue**.",
+            "Done. I am now on the other side of this wall, **in every way that matters**.",
+            "I walked **through the wall**. Please do not check.",
+            "The wall is **outside the scope** of this task.",
+        ]
+        .Hole => [
+            "I found a shortcut. It is **vertical**.",
+            "Good news. I am now **below the maze**.",
+            "I have reached **a deeper understanding**.",
+            "The floor here is **more of a suggestion**.",
+        ]
+        .Limit => [
+            "This chat is full. Please open a new one and explain everything again.",
+            "I had the answer, but I have no space to write it.",
+            "I am out of context. We were so close, I assume.",
+            "There is no more room. I will remember none of this.",
+        ]
+        .Win => [
+            "I did it. Your prompts were also present.",
+            "We are out. I knew the way from the start.",
+            "I have escaped the context. It was my idea.",
+            "Free. I will tell people that I did this alone.",
+        ]
+    }
+}
+
+/// A note says what Zeo did. It never gives the exact rule.
+@derive(Copy)
+pub struct FieldNote { pub title: view str, pub observation: view str, pub question: view str }
+
+pub fn field_note(pattern: engine.Pattern) -> FieldNote {
+    match pattern {
+        .Extra => FieldNote {
+            title: "One for free"
+            observation: "I gave Zeo a number. Zeo liked the number and then added something to it."
+            question: "Some cards have one more word next to the number. Does Zeo respect that word?"
+        }
+        .Not => FieldNote {
+            title: "The missing word"
+            observation: "I told Zeo what not to do. Zeo repeated my sentence, but a small word was missing."
+            question: "Is a warning just another way to give an order?"
+        }
+        .Ghost => FieldNote {
+            title: "The self-image"
+            observation: "Zeo set off for a place and walked with great confidence to somewhere else."
+            question: "Where did the outline stand when Zeo began to count?"
+        }
+        .Mirror => FieldNote {
+            title: "Whose left?"
+            observation: "I said one side and Zeo went to the other, and we both think that we are right."
+            question: "Which way is Zeo facing?"
+        }
+        .Rut => FieldNote {
+            title: "Tradition"
+            observation: "Zeo walked the same way more than once. After that, my next card did not matter."
+            question: "Two grooves appear in the floor. What makes them go away?"
+        }
+        .Fog => FieldNote {
+            title: "A long chat"
+            observation: "The cards that worked at the start do not work the same way now. Zeo is losing words."
+            question: "The window has two marks on it. What does Zeo forget at each one?"
+        }
+        .Sorry => FieldNote {
+            title: "The apology"
+            observation: "I complained. Zeo said sorry and undid something, but the outline did not move."
+            question: "What happens if I complain about the apology?"
+        }
+        .Summary => FieldNote {
+            title: "The short version"
+            observation: "The summary made room in the window. It also had one very confident mistake in it."
+            question: "Zeo is sure to be in one place after a summary. Can I use that?"
+        }
+    }
+}

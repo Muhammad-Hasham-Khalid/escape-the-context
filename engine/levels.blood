@@ -1,0 +1,119 @@
+/// The twelve mazes. In a map # is a wall, . is a path, O is a hole and X is an exit.
+namespace engine
+
+pub const LEVEL_COUNT: u64 = 12
+
+/// One maze as it is written down. `patterns` is how many of `PATTERNS` are on. Places are x and y.
+struct Record {
+    mode: Mode
+    window: i64
+    used_at_start: i64
+    patterns: u64
+    entrance: [i64; 2]
+    exit: [i64; 2]
+    chair: Option<[i64; 2]> = .None
+    dream: Option<[i64; 2]> = .None
+    cards: view str
+    map: view str
+}
+
+priv fn record(id: u64) -> Record {
+    match id {
+        1 => Record {
+            mode: .Through, window: 28, used_at_start: 0, patterns: 1
+            entrance: [0, 3], exit: [8, 1]
+            cards: "east-3 east-4 south-4 east-3-only south-wall north-wall"
+            map: "######### #.......X ###.#.#.# ..#...O.# #.###.#.# #.....O.# #########"
+        }
+        2 => Record {
+            mode: .Through, window: 24, used_at_start: 0, patterns: 2
+            entrance: [0, 3], exit: [8, 3]
+            cards: "south-1 north-3 east-2-only north-wall not-south not-east"
+            map: "######### #.....#.# #.#.#.#.# ..#.#...X #.#O###.# #...#.O.# #########"
+        }
+        3 => Record {
+            mode: .Out, window: 43, used_at_start: 11, patterns: 3
+            entrance: [1, 3], exit: [9, 8], chair: .Some([6, 3]), dream: .Some([9, 6])
+            cards: "east-2 west-3-only north-wall not-east go-exit go-chair look"
+            map: "#########X# #.....#...# #####.#.#.# #...#.....# #.###.#.#.# #.......#.# #O#####.#.# #.O...#...# #########X#"
+        }
+        4 => Record {
+            mode: .Through, window: 35, used_at_start: 0, patterns: 4
+            entrance: [0, 5], exit: [10, 1], chair: .Some([7, 1])
+            cards: "north-4 south-1-only west-wall not-north your-left-3-only your-right-4-only go-chair"
+            map: "########### #.........X #.###.###.# #...#...#.# ###.###.#.# .....O..#.# #.###.###.# #.....#O..# ###########"
+        }
+        5 => Record {
+            mode: .Out, window: 41, used_at_start: 10, patterns: 5
+            entrance: [5, 3], exit: [0, 1], dream: .Some([3, 5])
+            cards: "west-3 east-3-only south-wall east-wall not-south your-right-4-only go-exit look"
+            map: "########### X.....#...# #####.###.# #.#...#...X #O#.###.#.# #.#.....#.# #.#######O# #.....O...# ###########"
+        }
+        6 => Record {
+            mode: .Through, window: 37, used_at_start: 0, patterns: 6
+            entrance: [0, 5], exit: [10, 1], chair: .Some([7, 4])
+            cards: "west-3 north-2-only north-3-only east-wall not-east your-right-3-only go-chair look"
+            map: "########### #.#.......X #.#.#.###.# #...#...OO# #####.#.#.# ..#...#.#.# #.#.#O#.#.# #...#.....# ###########"
+        }
+        7 => Record {
+            mode: .Out, window: 50, used_at_start: 13, patterns: 7
+            entrance: [1, 1], exit: [5, 0], chair: .Some([7, 3]), dream: .Some([9, 3])
+            cards: "south-2 south-2-only south-wall not-south your-right-2-only go-exit go-chair blame"
+            map: "#####X##### #.....O.O.# #.#####.### #.....#...# #O#.#.###.# #.#.#.#...# #.#.#.#.#.# #...#...#.X ###########"
+        }
+        8 => Record {
+            mode: .Through, window: 36, used_at_start: 0, patterns: 8
+            entrance: [0, 3], exit: [12, 1], chair: .Some([11, 6])
+            cards: "north-3 north-2-only east-wall west-wall not-west go-chair look compact"
+            map: "############# #...#.......X ###.#.#.##### ....#.#.....# #O#.#####.#.# #.......#.#.# #######.###.# #O..O.......# #############"
+        }
+        9 => Record {
+            mode: .Out, window: 45, used_at_start: 14, patterns: 8
+            entrance: [5, 1], exit: [1, 8], dream: .Some([11, 5])
+            cards: "north-2 south-2-only north-wall not-south your-left-3-only go-exit blame look"
+            map: "#########X### #.......#...# #######.#.#.# #.....#.#.#.# #.#.###.###.# #.#..O#.....# #O###.#####O# #...#..O....# #X###########"
+        }
+        10 => Record {
+            mode: .Out, window: 34, used_at_start: 14, patterns: 8
+            entrance: [1, 1], exit: [11, 10], dream: .Some([3, 6])
+            cards: "south-1 south-3-only east-wall not-north your-right-3-only go-exit go-start compact"
+            map: "############# #...#.....O.# ###.#.#.###.# #...#.#....OX #.###.#O#.#.# #.#.....#...# #.#.#####O### #.#.....#...# #.###.#.###.# #.....#.....# ###########X#"
+        }
+        11 => Record {
+            mode: .Through, window: 39, used_at_start: 0, patterns: 8
+            entrance: [0, 1], exit: [10, 1], chair: .Some([9, 3])
+            cards: "east-1 west-3-only north-wall not-west your-right-3-only go-chair blame"
+            map: "########### ....#.....X ###.#.#.#.# #O#.#...#.# #.#.#.###.# #.#...#.O.# #.#.###.### #...O.....# ###########"
+        }
+        _ => Record {
+            mode: .Through, window: 36, used_at_start: 0, patterns: 8
+            entrance: [0, 5], exit: [12, 5], chair: .Some([11, 5])
+            cards: "north-2 east-3-only south-wall not-north your-left-3-only go-chair blame compact"
+            map: "############# #..O#....O#.# ###.###.#.#.# #.#.#.......# #.#.#.#####.# ....#.#.#.O.X #.###.#O#.### #.....#.....# #.###.#.###.# #.....#..O..# #############"
+        }
+    }
+}
+
+priv fn point_at(place: [i64; 2]) -> Point { Point { x: place[0], y: place[1] } }
+
+priv fn cards_named(names: str) -> Vec<Card> {
+    let cards: Vec<Card> = []
+    for name in names.split(" ") {
+        if card_named(name) is .Some(card) { cards.push(card) }
+    }
+    cards
+}
+
+/// `id` goes from 1 to LEVEL_COUNT.
+pub fn Level.load(id: u64) -> Level {
+    let maze = record(id)
+    Level {
+        id, mode: maze.mode, rows: maze.map.split(" ")
+        entrance: point_at(maze.entrance), exit: point_at(maze.exit)
+        chair: if maze.chair is .Some(place) { .Some(point_at(place)) } else { .None }
+        dream: if maze.dream is .Some(place) { .Some(point_at(place)) } else { .None }
+        window: maze.window, used_at_start: maze.used_at_start
+        patterns: [pattern for pattern in PATTERNS[0..maze.patterns]]
+        cards: cards_named(maze.cards)
+    }
+}

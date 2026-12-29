@@ -1,0 +1,7 @@
+/// Every name that may change, in one place.
+namespace web
+
+pub const GAME_NAME: str = "Escape the context"
+pub const MODEL_NAME: str = "Opuscule 5"
+pub const CHARACTER_NAME: str = "Zeo"
+pub const FOOTER: str = "A parody, not connected to any AI company or film studio."

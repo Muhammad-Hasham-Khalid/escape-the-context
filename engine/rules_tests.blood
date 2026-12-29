@@ -1,0 +1,91 @@
+namespace engine
+
+/// A walled 11 x 11 room, so one rule can be tested without a maze in the way. Zeo starts in the middle.
+fn open_room(move patterns: Vec<Pattern>, used_at_start: i64) -> Level {
+    Level {
+        id: 1, mode: .Through, rows: [if row == 0 || row == 10 { "###########" } else { "#.........#" } for row in 0..11]
+        entrance: Point { x: 5, y: 5 }, exit: Point { x: 5, y: 5 }, chair: .Some(Point { x: 7, y: 6 }), dream: .None
+        window: 100, used_at_start, patterns: move patterns, cards: cards_named("look blame compact")
+    }
+}
+
+/// The outcome of the last of some cards.
+fn send_all(level: Level, from: State, names: str) -> Outcome {
+    let last = Outcome { state: from, fired: [] }
+    for card in cards_named(names) { last = level.send(last.state, card) }
+    last
+}
+
+fn from_start(level: Level, names: str) -> Outcome { send_all(level, level.start(), names) }
+
+fn is_at(p: Point, x: i64, y: i64) -> bool { p.x == x && p.y == y }
+
+test "a number without a limit word gives one more tile, and the ghost does not take it" {
+    let room = open_room([.Extra], 0)
+    let o = from_start(room, "east-2")
+    assert is_at(o.state.zeo, 8, 5) && is_at(o.state.ghost, 7, 5) && o.fired == [.Extra]
+    assert is_at(from_start(room, "east-2-only").state.zeo, 7, 5)
+}
+
+test "a lost not walks to the wall and the ghost stays" {
+    let o = from_start(open_room([.Not], 0), "not-east")
+    assert is_at(o.state.zeo, 9, 5) && is_at(o.state.ghost, 5, 5) && o.fired == [.Not]
+    assert is_at(from_start(open_room([], 0), "not-east").state.zeo, 5, 5)
+}
+
+test "a go to card counts from the ghost" {
+    let room = Level { dream: .Some(Point { x: 8, y: 8 }), ..open_room([.Ghost], 0) }
+    let o = from_start(room, "go-chair")
+    assert is_at(o.state.zeo, 4, 3) && is_at(o.state.ghost, 7, 6) && o.fired == [.Ghost]
+}
+
+test "your left is the right side of the map, and the ghost goes left" {
+    let o = from_start(open_room([.Mirror], 0), "your-left-3-only")
+    assert is_at(o.state.zeo, 8, 5) && is_at(o.state.ghost, 2, 5) && o.fired == [.Mirror]
+}
+
+test "the third walk repeats the direction and then the rut ends" {
+    let room = open_room([.Rut], 0)
+    let third = from_start(room, "east-1-only east-1-only north-1-only")
+    assert is_at(third.state.zeo, 8, 5) && third.state.rut_count == 0 && third.fired == [.Rut]
+    assert is_at(send_all(room, third.state, "north-1-only").state.zeo, 8, 4)
+}
+
+test "a prompt that is not a walk ends the rut" {
+    assert is_at(from_start(open_room([.Rut], 0), "east-1-only east-1-only look north-1-only").state.zeo, 7, 4)
+}
+
+test "a complaint moves Zeo back but not the ghost, and a second one costs 3 more" {
+    let room = open_room([.Sorry], 0)
+    let first = from_start(room, "east-2-only blame")
+    assert is_at(first.state.zeo, 5, 5) && is_at(first.state.ghost, 7, 5) && first.state.used == 10
+    assert first.fired == [.Sorry]
+    let second = send_all(room, first.state, "blame").state
+    assert is_at(second.zeo, 5, 5) && second.used == 19
+}
+
+test "a summary shrinks the window to a quarter, puts the ghost at the entrance and works once" {
+    let room = Level { window: 50, ..open_room([.Summary], 21) }
+    let compact = Card { action: .Compact, cost: 0 }
+    assert !room.can_send(room.start(), compact)
+    let walked = from_start(room, "east-2-only").state
+    assert room.can_send(walked, compact)
+    let o = room.send(walked, compact)
+    assert is_at(o.state.zeo, 7, 5) && is_at(o.state.ghost, 5, 5) && o.state.used == 13 && o.fired == [.Summary]
+    assert !room.can_send(State { used: 40, ..o.state }, compact)
+}
+
+test "Zeo drops the limit word from 50% and the number from 80%" {
+    let stages: [Stage; 3] = [.Clear, .Foggy, .Full]
+    let used: [i64; 3] = [49, 79, 80]
+    let column: [i64; 3] = [7, 8, 9]
+    for i in 0..stages.len() {
+        let room = open_room([.Extra, .Fog], used[i])
+        assert room.stage(room.start()) == stages[i]
+        assert is_at(from_start(room, "east-2-only").state.zeo, column[i], 5)
+    }
+}
+
+test "a name that is no card gives nothing" {
+    for name in ["", "east", "up-3", "east-many", "go-home", "not-up"] { assert card_named(name).is_none() }
+}

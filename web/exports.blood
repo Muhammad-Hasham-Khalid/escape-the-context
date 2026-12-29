@@ -1,0 +1,128 @@
+/// The functions that the browser calls. See web/public/main.js for the other side.
+namespace web
+
+/// Starts the game and gives its handle, or 0 when there is no memory. Every other function takes the game out of its
+/// box by this handle and puts it back.
+@export("escape_new")
+pub fn escape_new(saved: [u8], is_calm: bool) -> u64 {
+    let known: Option<str> = try std.text.from_utf8_slice(saved)
+    match std.hot.try_box_new(Game.new(known ?? "", is_calm)) {
+        .Ok(handle) => handle
+        .Err(_) => 0
+    }
+}
+
+@export("escape_atlas_pixels")
+pub fn escape_atlas_pixels() -> u32 { (ATLAS_WIDTH * ATLAS_HEIGHT).to_u32() }
+
+@export("escape_most_pixels")
+pub fn escape_most_pixels() -> u32 { MOST_PIXELS.to_u32() }
+
+/// Gives the game its pictures: atlas.png as RGBA pixels.
+@export("escape_load_atlas")
+pub fn escape_load_atlas(handle: u64, pixels: [u32]) -> bool {
+    let .Some(game) = std.hot.try_box_take<Game>(handle) else { return false }
+    game.canvas.load_atlas(pixels)
+    game.scene.forget()
+    std.hot.try_box_put(handle, move game).is_none()
+}
+
+/// The size of the picture. Sizes with more than MOST_PIXELS are refused.
+@export("escape_resize")
+pub fn escape_resize(handle: u64, width: u32, height: u32) -> bool {
+    if width == 0 || height == 0 || width.to_i64() * height.to_i64() > MOST_PIXELS { return false }
+    let .Some(game) = std.hot.try_box_take<Game>(handle) else { return false }
+    game.canvas.resize(width.to_i64(), height.to_i64())
+    game.scene.forget()
+    std.hot.try_box_put(handle, move game).is_none()
+}
+
+/// The part of the picture that no panel covers.
+@export("escape_window")
+pub fn escape_window(handle: u64, x: i32, y: i32, width: i32, height: i32) -> bool {
+    let .Some(game) = std.hot.try_box_take<Game>(handle) else { return false }
+    game.scene.look_through(Region { x: x.to_i64(), y: y.to_i64(), width: width.to_i64(), height: height.to_i64() })
+    std.hot.try_box_put(handle, move game).is_none()
+}
+
+/// Hands in a press, such as "send:2", as UTF-8.
+@export("escape_act")
+pub fn escape_act(handle: u64, words: [u8]) -> bool {
+    let known: Option<str> = try std.text.from_utf8_slice(words)
+    let .Some(text) = known else { return false }
+    let .Some(game) = std.hot.try_box_take<Game>(handle) else { return false }
+    game.act(text)
+    std.hot.try_box_put(handle, move game).is_none()
+}
+
+/// Opens the page of an address, such as "level-3", as UTF-8.
+@export("escape_visit")
+pub fn escape_visit(handle: u64, route: [u8]) -> bool {
+    let known: Option<str> = try std.text.from_utf8_slice(route)
+    let .Some(text) = known else { return false }
+    let .Some(game) = std.hot.try_box_take<Game>(handle) else { return false }
+    game.visit(text)
+    std.hot.try_box_put(handle, move game).is_none()
+}
+
+/// Moves time forward and writes the picture as RGBA pixels.
+@export("escape_frame")
+pub fn escape_frame(handle: u64, seconds: f64, mut pixels: [u32]) -> bool {
+    let .Some(game) = std.hot.try_box_take<Game>(handle) else { return false }
+    game.advance(seconds)
+    game.draw()
+    game.canvas.present(mut pixels)
+    std.hot.try_box_put(handle, move game).is_none()
+}
+
+/// Grows with every change of the page.
+@export("escape_page_version")
+pub fn escape_page_version(handle: u64) -> u32 {
+    let .Some(game) = std.hot.try_box_take<Game>(handle) else { return 0 }
+    let version = game.page_version
+    let _ = std.hot.try_box_put(handle, move game)
+    version
+}
+
+/// Grows with every change of what the browser should remember.
+@export("escape_save_version")
+pub fn escape_save_version(handle: u64) -> u32 {
+    let .Some(game) = std.hot.try_box_take<Game>(handle) else { return 0 }
+    let version = game.save_version
+    let _ = std.hot.try_box_put(handle, move game)
+    version
+}
+
+/// Copies a text out and says how long it is. A text that is too long gives 0.
+priv fn write_out(text: str, mut out: [u8]) -> u32 {
+    if text.len() > out.len() { return 0 }
+    for i in 0..text.len() { out[i] = text.byte(i) }
+    text.len().to_u32()
+}
+
+/// Writes the page as HTML.
+@export("escape_page")
+pub fn escape_page(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(game) = std.hot.try_box_take<Game>(handle) else { return 0 }
+    let length = write_out(game.html(), mut out)
+    let _ = std.hot.try_box_put(handle, move game)
+    length
+}
+
+/// Writes what the browser should remember.
+@export("escape_save")
+pub fn escape_save(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(game) = std.hot.try_box_take<Game>(handle) else { return 0 }
+    let length = write_out(game.save(), mut out)
+    let _ = std.hot.try_box_put(handle, move game)
+    length
+}
+
+/// The number of the next sound to start, or 0 when there is none. Call it until it gives 0.
+@export("escape_next_sound")
+pub fn escape_next_sound(handle: u64) -> u32 {
+    let .Some(game) = std.hot.try_box_take<Game>(handle) else { return 0 }
+    let sound = game.next_sound()
+    let _ = std.hot.try_box_put(handle, move game)
+    if sound is .Some(next) { next.number() } else { 0 }
+}

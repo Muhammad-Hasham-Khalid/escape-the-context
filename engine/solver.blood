@@ -1,0 +1,29 @@
+/// Counts every way that a chat can go on. The debrief uses it to find the prompt that lost the chat.
+namespace engine
+
+/// How many complete runs end in each way.
+@derive(Copy, Eq, Show)
+pub struct Tally { pub wins: u64, pub holes: u64, pub limits: u64 }
+
+const NOTHING: Tally = Tally { wins: 0, holes: 0, limits: 0 }
+
+pub fn Tally.total(t: Tally) -> u64 { t.wins + t.holes + t.limits }
+
+/// `known` keeps the answers for the states that came up before.
+pub fn Level.tally(l: Level, from: State, mut known: Map<State, Tally>) -> Tally {
+    match from.ending {
+        .Win => return Tally { wins: 1, ..NOTHING }
+        .Hole => return Tally { holes: 1, ..NOTHING }
+        .Limit => return Tally { limits: 1, ..NOTHING }
+        .Open => ()
+    }
+    if known.lookup(from) is .Some(tally) { return tally }
+    let sum = NOTHING
+    for card in l.cards {
+        if !l.can_send(from, card) { continue }
+        let part = l.tally(l.send(from, card).state, mut known)
+        sum = Tally { wins: sum.wins + part.wins, holes: sum.holes + part.holes, limits: sum.limits + part.limits }
+    }
+    known.insert(from, sum)
+    sum
+}

@@ -1,0 +1,63 @@
+namespace web
+
+test "the ground of a maze is where its walls are not" {
+    for id in 1..=engine.LEVEL_COUNT {
+        let office = Office.of(id)
+        let level = engine.Level.load(id)
+        for y in 0..level.height() {
+            for x in 0..level.width() {
+                let at = engine.Point { x, y }
+                assert office.is_cubicle(x, y) == level.is_wall(at)
+                assert (office.ground(x, y) == .Gap) == level.is_hole(at)
+            }
+        }
+    }
+}
+
+test "nothing but the maze itself covers a maze" {
+    for id in 1..=engine.LEVEL_COUNT {
+        let office = Office.of(id)
+        let assert .Some(maze) = office.maze_box()
+        let inside = Region { x: 0, y: 0, width: maze.width * TILE, height: maze.height * TILE }
+        let around = [prop for prop in office.props(Region { x: -12, y: -8, width: 40, height: 28 }) if prop.box().overlaps(inside)]
+        assert around.len() > 0
+        assert [prop for prop in around if prop.x < -TILE || prop.x + prop.part[2] > inside.width + TILE || prop.base <= 0].is_empty()
+    }
+}
+
+/// Whether the tile behind the one where a thing stands has no floor.
+priv fn Office.is_below_gap(o: Office, prop: Prop) -> bool {
+    o.is_gap(std.i64.div_floor(prop.x + prop.part[2] / 2, TILE), std.i64.div_floor(prop.base - 2, TILE) - 1)
+}
+
+test "nothing stands in front of a hole" {
+    for id in 1..=engine.LEVEL_COUNT {
+        let office = Office.of(id)
+        let blocking = [prop for prop in office.props(Region { x: 0, y: 0, width: 14, height: 12 }) if office.is_below_gap(prop) && prop.part[3] > CUBICLES[0][3]]
+        assert blocking.is_empty()
+    }
+}
+
+test "things in front are drawn last" {
+    let props = Office.lobby().props(Region { x: -10, y: -8, width: 24, height: 18 })
+    for i in 1..props.len() { assert props[i - 1].base <= props[i].base }
+}
+
+test "the sides of a tile are counted as bits" {
+    assert sides(0, 0) { _, _ => false } == 0
+    assert sides(0, 0) { _, y => y < 0 } == 1
+    assert sides(0, 0) { x, _ => x != 0 } == 10
+    assert sides(0, 0) { _, _ => true } == 15
+}
+
+test "a walk goes sideways first and ends where the rules say" {
+    let level = engine.Level.load(1)
+    let before = level.start()
+    let after = engine.State { zeo: engine.Point { x: before.zeo.x + 2, y: before.zeo.y + 1 }, ..before }
+    let motion = Motion.new(before, after, true)
+    assert motion.tiles() == 3
+    assert motion.steps()[1] == engine.Point { x: before.zeo.x + 1, y: before.zeo.y }
+    let end = motion.later(motion.length()).zeo()
+    let standing = Actor.standing(after.zeo)
+    assert end.x == standing.x && end.y == standing.y
+}

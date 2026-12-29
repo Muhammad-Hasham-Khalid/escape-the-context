@@ -1,0 +1,101 @@
+/// Puts the right words into the gaps of a prompt or a reply.
+namespace web
+
+/// A gap in a text and what goes into it.
+struct Filling { name: str, words: str }
+
+pub fn count_of(count: i64, noun: view str) -> str { if count == 1 { "1 $noun" } else { "$count ${noun}s" } }
+
+/// "B8" for the second column and the eighth row.
+pub fn tile_name(p: engine.Point) -> str {
+    let column: view str = "ABCDEFGHIJKLM"[p.x.to_u64()..p.x.to_u64() + 1]
+    "$column${p.y + 1}"
+}
+
+pub fn direction_name(direction: engine.Direction) -> view str {
+    match direction {
+        .North => "north"
+        .East => "east"
+        .South => "south"
+        .West => "west"
+    }
+}
+
+priv fn side_name(direction: engine.Direction) -> view str {
+    match direction {
+        .North => "ahead"
+        .East => "right"
+        .South => "back"
+        .West => "left"
+    }
+}
+
+pub fn place_name(place: engine.Place) -> view str {
+    match place {
+        .Exit => "exit"
+        .Chair => "red chair"
+        _ => "entrance"
+    }
+}
+
+/// The same words with a capital letter. All words of the game start with a plain letter or a digit.
+priv fn capitalized(words: str) -> str {
+    if words.is_empty() { return "" }
+    let first = words.byte(0)
+    if first < 'a' || first > 'z' { return words.clone() }
+    let letter: view str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[(first - 'a').to_u64()..(first - 'a').to_u64() + 1]
+    let rest: view str = words[1..]
+    "$letter$rest"
+}
+
+priv fn fill(template: str, fillings: Vec<Filling>) -> str {
+    let text = template.clone()
+    for filling in fillings {
+        text = text.replace("{${filling.name}}", filling.words).replace("{${capitalized(filling.name)}}", capitalized(filling.words))
+    }
+    text
+}
+
+priv fn number_fillings(count: i64) -> Vec<Filling> {
+    [
+        Filling { name: "n", words: "$count" }, Filling { name: "tiles", words: count_of(count, "tile") }
+        Filling { name: "steps", words: count_of(count, "step") }
+    ]
+}
+
+/// What the player says with a card. A level keeps one wording, so the player compares words and not styles.
+pub fn prompt_text(card: engine.Card, level: u64) -> str {
+    let template = prompt_wordings(card)[(level - 1) % VARIANT_COUNT]
+    let fillings: Vec<Filling> = []
+    if card.action is .GoTo(place) { fillings.push(Filling { name: "place", words: place_name(place).to_owned() }) }
+    if card.action is .Go(walk) {
+        if walk.reach is .Tiles(count) { fillings = number_fillings(count) }
+        fillings.push(Filling { name: "dir", words: direction_name(walk.direction).to_owned() })
+        fillings.push(Filling { name: "side", words: side_name(walk.direction).to_owned() })
+    }
+    fill(template, fillings)
+}
+
+/// What Zeo says after a turn, one line for each event. The number of the turn picks the wording, never chance.
+pub fn reply_lines(sent: engine.Sent, turn: u64) -> Vec<str> {
+    let report = sent.report
+    let is_plain = report.events[0] == .Walked || report.events[0] == .ReachedWall
+    let side: engine.Direction = if sent.card.action is .Go(walk) { walk.direction } else { .North }
+    let fillings = number_fillings(if is_plain { report.tiles_walked } else { report.tiles_asked })
+    fillings.push(Filling { name: "dir", words: direction_name(report.direction).to_owned() })
+    fillings.push(Filling { name: "side", words: side_name(side).to_owned() })
+    fillings.push(Filling { name: "otherSide", words: side_name(if side == .West { .East } else { .West }).to_owned() })
+    fillings.push(Filling { name: "place", words: place_name(report.place ?? .Entrance).to_owned() })
+    fillings.push(Filling { name: "cell", words: tile_name(report.position) })
+    [fill(reply_wordings(event)[(turn - 1) % REPLY_COUNT], fillings) for event in report.events]
+}
+
+/// Turns the marks around a clue into bold text for the browser.
+pub fn bold(marked: str) -> str {
+    let html = ""
+    let parts = marked.split("**")
+    for i in 0..parts.len() { html = if i % 2 == 1 { "$html<b>${parts[i]}</b>" } else { "$html${parts[i]}" } }
+    html
+}
+
+pub fn plain(marked: str) -> str { marked.replace("**", "") }

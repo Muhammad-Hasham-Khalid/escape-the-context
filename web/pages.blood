@@ -1,0 +1,83 @@
+/// The home page, the list of levels and the dialogs.
+namespace web
+
+@derive(Copy, Eq, Show)
+pub enum Sheet { Guide, Notes, Credits }
+
+priv fn play_words(progress: engine.Progress) -> str {
+    let next = progress.next_level()
+    if !progress.is_solved(1) { return "Play" }
+    if progress.is_solved(next) { "Play again" } else { "Continue at level $next" }
+}
+
+pub fn home_page(progress: engine.Progress) -> str {
+    let words = GAME_NAME.split(" ")
+    let logo = "<h1 class=\"logo\" tabindex=\"-1\"><span>${words[0]}</span> <span class=\"small\">${words[1]}</span> <span>${words[2]}</span></h1>"
+    let pitch = "<p>This office is not real, and $CHARACTER_NAME is stuck in it. The phone is ringing. Your only line to $CHARACTER_NAME is <b>$MODEL_NAME</b>, a model that gets every prompt a little wrong. Pick the right wrong prompts and lead $CHARACTER_NAME out.</p>"
+    let actions = "<div class=\"actions\">${main_button("play:${progress.next_level()}", play_words(progress))}${button("guide", "button", "How to play")}${button("levels", "button", "Levels")}${mute_button(progress.is_muted, "button")}</div>"
+    PageHead { route: "home", title: GAME_NAME, look: "home" }.page("<section class=\"panel home-sign\">$logo$pitch$actions</section><div class=\"window\" data-window></div>${footer()}")
+}
+
+priv fn level_status(progress: engine.Progress, id: u64) -> str {
+    if progress.best[id - 1] is .Some(best) { return "Best: ${count_of(best.prompts.to_i64(), "prompt")}, ${best.tokens}K" }
+    if progress.is_open(id) { "Not solved yet" } else { "Win level ${id - 1} first" }
+}
+
+priv fn level_sign(progress: engine.Progress, id: u64) -> str {
+    let look: view str = if progress.is_solved(id) { "level is-solved" } else { "level" }
+    let lock: view str = if progress.is_open(id) { "" } else { " disabled" }
+    let mark: view str = if progress.is_solved(id) { "<span class=\"mark\">Solved</span>" } else if progress.is_open(id) { "" } else { "<span class=\"mark\">Locked</span>" }
+    "<li><button type=\"button\" class=\"$look\" data-act=\"play:$id\"$lock><span class=\"number\">$id</span><span class=\"name\">${level_name(id)}</span><span class=\"status\">${level_status(progress, id)}</span>$mark</button></li>"
+}
+
+pub fn levels_page(progress: engine.Progress) -> str {
+    let signs = std.text.join([level_sign(progress, id) for id in 1..=engine.LEVEL_COUNT], "")
+    let bar = top_bar("Levels", button("home", "button is-small", "Home"), "${button("notes", "button is-small", "Notes")}${button("guide", "button is-small", "How to play")}${mute_button(progress.is_muted, "button is-small")}")
+    PageHead { route: "levels", title: "Levels", look: "levels" }.page("$bar<section class=\"panel\"><p>Every maze has an answer. A win opens the next one.</p><ol class=\"signs\">$signs</ol></section><div class=\"window\" data-window></div>${footer()}")
+}
+
+priv fn guide_step(picture: str, title: view str, words: view str) -> str {
+    "<li><span class=\"picture\">$picture</span><div><h3>$title</h3><p>$words</p></div></li>"
+}
+
+/// How to play. It explains the board and the prompts, but not how Zeo misreads them: that is the game.
+priv fn guide() -> str {
+    let meter = "<span class=\"meter is-picture\"><span class=\"fill\" style=\"width:60%\"></span></span>"
+    let steps: Vec<str> = [
+        guide_step("${zeo_icon(1)}${icon(BOOTH, 1)}", "Get Zeo to a phone booth", "It is the way out. Zeo walks on the light floor, and cubicles stop Zeo."),
+        guide_step("<span class=\"key\">1</span>", "Pick a prompt and Zeo goes", "One press sends it. The number keys work too. Use each prompt as often as you like."),
+        guide_step("<span class=\"ghost\">${zeo_icon(1)}</span>", "Zeo misreads you", "Watch what Zeo does, not what Zeo says. The green figure is where Zeo thinks it is. When it does something odd, use that."),
+        guide_step(meter, "Every prompt fills the context", "The number on a prompt is its cost. When nothing fits any more, the chat is over."),
+        guide_step(icon(HOLES[15], 2), "Stay out of the holes", "A fall ends the chat. A new chat is free, and the end of the old one shows which prompt lost it."),
+    ]
+    dialog("How to play", "<ol class=\"guide\">${std.text.join(steps, "")}</ol><div class=\"actions\">${main_button("close", "Got it")}</div>")
+}
+
+priv fn note(progress: engine.Progress, pattern: engine.Pattern) -> str {
+    if !progress.has_note(pattern) { return "<li class=\"is-empty\"><h3>Not written yet</h3></li>" }
+    let words = field_note(pattern)
+    "<li><h3>${words.title}</h3><p>${words.observation}</p><p><b>${words.question}</b></p></li>"
+}
+
+priv fn notes(progress: engine.Progress) -> str {
+    let written: u64 = 0
+    for pattern in engine.PATTERNS { if progress.has_note(pattern) { written += 1 } }
+    let pages = std.text.join([note(progress, pattern) for pattern in engine.PATTERNS], "")
+    dialog("Field notes", "<p>A page appears after you have seen the same behavior two times. $written of ${engine.PATTERN_COUNT} are written.</p><ol class=\"notes\">$pages</ol>")
+}
+
+/// The licenses ask for the names and a link. The full list is in the credits file.
+priv fn credits() -> str {
+    let art = "<p>The pictures are made from the <a href=\"https://opengameart.org/content/liberated-pixel-cup-lpc-base-assets-sprites-map-tiles\">Liberated Pixel Cup</a> collection on OpenGameArt: The Office by Eliza Wyatt and Lanea Zimmerman (Sharm), Futuristic doctor's office by spiral atlas, City Inside by Tuomo Untinen (Reemax), and the character generator by bluecarrot16, JaidynReiman, Stephen Challener (Redshrike) and many others. A few office things are by semtex99, CC0.</p>"
+    let license = "<p>They were cut, recolored and combined with new drawings. The result has the license <a href=\"https://creativecommons.org/licenses/by-sa/4.0/\">CC BY-SA 4.0</a>. Every author and source is in the <a href=\"credits.txt\">full list</a>.</p>"
+    let others = "<p>Click sounds: Interface Sounds by <a href=\"https://kenney.nl/assets/interface-sounds\">Kenney</a>, CC0. Fonts: Jersey 15 and VT323, SIL Open Font License.</p>"
+    dialog("Credits", "$art$license$others")
+}
+
+pub fn Sheet.html(sheet: Sheet, progress: engine.Progress) -> str {
+    match sheet {
+        .Guide => guide()
+        .Notes => notes(progress)
+        .Credits => credits()
+    }
+}

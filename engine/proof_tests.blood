@@ -1,0 +1,119 @@
+/// The proof table of the build plan. A level whose numbers change here is a different puzzle.
+namespace engine
+
+@derive(Copy)
+struct Proof { cards: u64, shortest_win: u64, runs: u64, wins: u64, path: view str }
+
+priv fn proof(id: u64) -> Proof {
+    match id {
+        1 => Proof { cards: 6, shortest_win: 5, runs: 3257025, wins: 57222, path: "east-3 south-4 east-3 north-wall east-3" }
+        2 => Proof { cards: 6, shortest_win: 5, runs: 538158, wins: 5640, path: "east-2-only north-3 not-east south-1 not-east" }
+        3 => Proof { cards: 7, shortest_win: 5, runs: 10810514, wins: 50470, path: "go-exit not-east north-wall east-2 north-wall" }
+        4 => Proof { cards: 7, shortest_win: 6, runs: 82472401, wins: 201295, path: "your-left-3-only north-4 west-wall north-4 your-left-3-only go-chair" }
+        5 => Proof { cards: 8, shortest_win: 6, runs: 36649992, wins: 19190, path: "south-wall south-wall west-3 go-exit west-3 west-3" }
+        6 => Proof { cards: 8, shortest_win: 7, runs: 496647308, wins: 155298, path: "north-3-only go-chair look go-chair east-wall north-3-only east-wall" }
+        7 => Proof { cards: 8, shortest_win: 7, runs: 6517537, wins: 1727, path: "go-exit go-chair go-exit blame south-2 south-2 go-chair" }
+        8 => Proof { cards: 8, shortest_win: 10, runs: 241324470573869, wins: 42982927808, path: "go-chair look look compact go-chair east-wall north-3 west-wall north-3 east-wall" }
+        9 => Proof { cards: 8, shortest_win: 7, runs: 8908023, wins: 1392, path: "north-2 your-left-3-only not-south your-left-3-only north-wall go-exit north-2" }
+        10 => Proof { cards: 8, shortest_win: 10, runs: 27548505798, wins: 1988635, path: "go-exit your-right-3-only south-1 south-3-only compact east-wall not-north east-wall south-1 go-exit" }
+        11 => Proof { cards: 7, shortest_win: 8, runs: 605058784, wins: 11791, path: "go-chair north-wall blame blame go-chair east-1 north-wall east-1" }
+        _ => Proof { cards: 8, shortest_win: 13, runs: 6637737015552, wins: 26227174, path: "go-chair east-3-only go-chair north-2 north-2 east-3-only go-chair east-3-only north-2 compact north-2 go-chair east-3-only" }
+    }
+}
+
+/// The cards of the path in the plan that wins a level.
+pub fn winning_cards(id: u64) -> Vec<Card> { cards_named(proof(id).path) }
+
+/// Sends cards that must be on the level, and gives the state after each one.
+fn play(level: Level, cards: Vec<Card>) -> Vec<State> {
+    let state = level.start()
+    let states: Vec<State> = []
+    for card in cards {
+        assert level.cards.contains(card) && level.can_send(state, card)
+        state = level.send(state, card).state
+        states.push(state)
+    }
+    states
+}
+
+/// Tries all chats of one prompt, then of two, and so on, until one of them wins.
+fn shortest_win(level: Level) -> Option<u64> {
+    let frontier: Vec<State> = [level.start()]
+    let seen: Set<State> = []
+    let prompts: u64 = 0
+    while !frontier.is_empty() {
+        prompts += 1
+        let found: Vec<State> = []
+        for state in frontier {
+            for card in level.cards {
+                if !level.can_send(state, card) { continue }
+                let next = level.send(state, card).state
+                if next.ending == .Win { return .Some(prompts) }
+                if next.ending == .Open && !seen.contains(next) {
+                    seen.insert(next)
+                    found.push(next)
+                }
+            }
+        }
+        frontier = move found
+    }
+    .None
+}
+
+test "every map is a full rectangle and every card can be used" {
+    for id in 1..=LEVEL_COUNT {
+        let level = Level.load(id)
+        for row in level.rows { assert row.len().to_i64() == level.width() }
+        assert level.cards.len() == proof(id).cards
+        assert !level.is_wall(level.entrance) && level.is_exit(level.exit)
+        assert (level.mode == .Out) == level.dream.is_some()
+        for card in level.cards {
+            assert card.action != .GoTo(.Chair) || level.chair.is_some()
+        }
+    }
+}
+
+test "every level has exactly the runs and wins of the plan" {
+    for id in 1..=LEVEL_COUNT {
+        let level = Level.load(id)
+        let known: Map<State, Tally> = Map.new()
+        let tally = level.tally(level.start(), mut known)
+        assert tally.total() == proof(id).runs
+        assert tally.wins == proof(id).wins
+    }
+}
+
+test "the shortest win of every level is as long as the plan says" {
+    for id in 1..=LEVEL_COUNT { assert shortest_win(Level.load(id)) == .Some(proof(id).shortest_win) }
+}
+
+test "the path of the plan wins every level" {
+    for id in 1..=LEVEL_COUNT {
+        let states = play(Level.load(id), winning_cards(id))
+        assert states[states.len() - 1].ending == .Win
+    }
+}
+
+fn at(x: i64, y: i64) -> Point { Point { x, y } }
+
+test "level 6 follows the worked example of the plan, prompt by prompt" {
+    let states = play(Level.load(6), winning_cards(6))
+    let zeo = [at(0, 5), at(1, 7), at(1, 7), at(3, 5), at(5, 5), at(5, 1), at(10, 1)]
+    let ghost = [at(0, 2), at(7, 4), at(1, 7), at(7, 4), at(9, 4), at(9, 1), at(10, 1)]
+    let used: [i64; 7] = [4, 8, 17, 21, 24, 28, 31]
+    for i in 0..states.len() {
+        assert states[i].zeo == zeo[i] && states[i].ghost == ghost[i] && states[i].used == used[i]
+    }
+}
+
+test "level 6 runs out of context when the player trusts one card nine times" {
+    let states = play(Level.load(6), cards_named("go-chair go-chair go-chair go-chair go-chair go-chair go-chair go-chair go-chair"))
+    assert states[8].ending == .Limit && states[8].zeo == at(1, 5)
+}
+
+test "level 6 cannot be won after the third prompt of the reordered path" {
+    let level = Level.load(6)
+    let known: Map<State, Tally> = Map.new()
+    let can_win = [level.tally(state, mut known).wins > 0 for state in play(level, cards_named("go-chair north-3-only look"))]
+    assert can_win == [true, true, false]
+}

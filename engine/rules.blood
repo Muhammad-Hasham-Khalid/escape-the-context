@@ -1,0 +1,342 @@
+/// The rules of a chat: what Zeo does with each prompt. No chance and no clock, so every run can be repeated.
+namespace engine
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Direction { North, East, South, West }
+
+/// The ways in which Zeo misreads a prompt, in the order in which the levels turn them on.
+@derive(Copy, Eq, Show)
+pub enum Pattern { Extra, Not, Ghost, Mirror, Rut, Fog, Sorry, Summary }
+
+pub const PATTERN_COUNT: u64 = 8
+pub const PATTERNS: [Pattern; 8] = [.Extra, .Not, .Ghost, .Mirror, .Rut, .Fog, .Sorry, .Summary]
+
+@derive(Copy, Eq, Hash, Show)
+pub struct Point { pub x: i64, pub y: i64 }
+
+/// The places that a level names.
+@derive(Copy, Eq, Show)
+pub enum Place { Entrance, Exit, Chair, Dream }
+
+/// How far a prompt sends Zeo.
+@derive(Copy, Eq, Show)
+pub enum Reach { Wall, Tiles { count: i64 } }
+
+@derive(Copy, Eq, Show)
+pub struct Walk {
+    pub direction: Direction
+    pub reach: Reach
+    /// The prompt says "only".
+    pub is_limited: bool
+    /// The prompt says "not".
+    pub is_negated: bool
+    /// The prompt says "left" or "right".
+    pub is_sided: bool
+}
+
+@derive(Copy, Eq, Show)
+pub enum Action { Go { walk: Walk }, GoTo { place: Place }, Look, Blame, Compact }
+
+@derive(Copy, Eq, Show)
+pub struct Card { pub action: Action, pub cost: i64 }
+
+/// Through: Zeo starts at the entrance. Out: the chat is already running and Zeo is lost.
+@derive(Copy, Eq, Show)
+pub enum Mode { Through, Out }
+
+pub struct Level {
+    pub id: u64
+    pub mode: Mode
+    pub rows: Vec<str>
+    pub entrance: Point
+    pub exit: Point
+    pub chair: Option<Point>
+    pub dream: Option<Point>
+    pub window: i64
+    pub used_at_start: i64
+    pub patterns: Vec<Pattern>
+    pub cards: Vec<Card>
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Ending { Open, Win, Hole, Limit }
+
+@derive(Copy, Eq, Hash, Show)
+pub struct State {
+    pub zeo: Point
+    /// Where Zeo thinks it is.
+    pub ghost: Point
+    /// Where Zeo was before the last prompt.
+    pub previous: Point
+    pub used: i64
+    pub rut_direction: Option<Direction>
+    pub rut_count: u64
+    pub is_compacted: bool
+    pub is_blamed: bool
+    pub ending: Ending
+}
+
+/// How full the context window is. Zeo forgets more at each stage.
+@derive(Copy, Eq, Show)
+pub enum Stage { Clear, Foggy, Full }
+
+/// The state after a prompt, and the patterns that acted on it.
+pub struct Outcome { pub state: State, pub fired: Vec<Pattern> }
+
+const WALL: u8 = '#'
+const HOLE: u8 = 'O'
+const EXIT: u8 = 'X'
+/// More tiles than any map has.
+const ENDLESS: i64 = 99
+const LOOK_COST: i64 = 9
+const BLAME_COST: i64 = 6
+const GO_TO_COST: i64 = 4
+const LIMITED_COST: i64 = 4
+const WALK_COST: i64 = 3
+/// What a second complaint in a row costs on top.
+const APOLOGY_COST: i64 = 3
+const RUT_LENGTH: u64 = 2
+
+pub fn Direction.step(d: Direction) -> Point {
+    match d {
+        .North => Point { x: 0, y: -1 }
+        .East => Point { x: 1, y: 0 }
+        .South => Point { x: 0, y: 1 }
+        .West => Point { x: -1, y: 0 }
+    }
+}
+
+/// Left and right swap for somebody who faces you. Ahead and back stay.
+pub fn Direction.mirrored(d: Direction) -> Direction {
+    match d {
+        .East => .West
+        .West => .East
+        _ => d
+    }
+}
+
+pub fn Level.width(l: Level) -> i64 { l.rows[0].len().to_i64() }
+
+pub fn Level.height(l: Level) -> i64 { l.rows.len().to_i64() }
+
+pub fn Level.has(l: Level, pattern: Pattern) -> bool { l.patterns.contains(pattern) }
+
+/// Everything outside of the map is a wall.
+priv fn Level.tile(l: Level, p: Point) -> u8 {
+    if p.x < 0 || p.y < 0 || p.x >= l.width() || p.y >= l.height() { return WALL }
+    l.rows[p.y.to_u64()].byte(p.x.to_u64())
+}
+
+pub fn Level.is_wall(l: Level, p: Point) -> bool { l.tile(p) == WALL }
+
+pub fn Level.is_hole(l: Level, p: Point) -> bool { l.tile(p) == HOLE }
+
+pub fn Level.is_exit(l: Level, p: Point) -> bool { l.tile(p) == EXIT }
+
+/// A level without the place gives the entrance. The data test makes sure that no card asks for such a place.
+pub fn Level.position(l: Level, place: Place) -> Point {
+    match place {
+        .Entrance => l.entrance
+        .Exit => l.exit
+        .Chair => l.chair ?? l.entrance
+        .Dream => l.dream ?? l.entrance
+    }
+}
+
+pub fn Level.start(l: Level) -> State {
+    State {
+        zeo: l.entrance, ghost: l.position(.Dream), previous: l.entrance, used: l.used_at_start,
+        rut_direction: .None, rut_count: 0, is_compacted: false, is_blamed: false, ending: .Open,
+    }
+}
+
+pub fn Level.stage(l: Level, s: State) -> Stage {
+    if !l.has(.Fog) || s.used * 100 < l.window * 50 { return .Clear }
+    if s.used * 100 < l.window * 80 { .Foggy } else { .Full }
+}
+
+pub fn Level.can_send(l: Level, s: State, card: Card) -> bool {
+    if s.ending != .Open { return false }
+    if card.action == .Compact { return !s.is_compacted && s.used * 2 >= l.window }
+    s.used + card.cost <= l.window
+}
+
+/// Walks Zeo and says how far. Zeo stops before a wall. A hole or an exit ends the run.
+priv fn Level.walk(l: Level, mut s: State, direction: Direction, tiles: i64) -> i64 {
+    let step = direction.step()
+    let walked: i64 = 0
+    while walked < tiles && s.ending == .Open {
+        let next = Point { x: s.zeo.x + step.x, y: s.zeo.y + step.y }
+        if l.is_wall(next) { break }
+        s.zeo = next
+        walked += 1
+        if l.is_hole(next) { s.ending = .Hole }
+        if l.is_exit(next) { s.ending = .Win }
+    }
+    walked
+}
+
+/// The way Zeo really goes, after the mirror and the rut.
+priv fn Level.turn(l: Level, mut o: Outcome, walk: Walk) -> Direction {
+    let direction = walk.direction
+    if walk.is_sided && l.has(.Mirror) {
+        direction = direction.mirrored()
+        o.fired.push(.Mirror)
+    }
+    if !l.has(.Rut) { return direction }
+    if o.state.rut_direction is .Some(habit) {
+        if o.state.rut_count >= RUT_LENGTH {
+            if direction != habit { o.fired.push(.Rut) }
+            o.state.clear_rut()
+            return habit
+        }
+        o.state.rut_count = if direction == habit { o.state.rut_count + 1 } else { 1 }
+    } else {
+        o.state.rut_count = 1
+    }
+    o.state.rut_direction = .Some(direction)
+    direction
+}
+
+priv fn State.clear_rut(mut s: State) {
+    s.rut_direction = .None
+    s.rut_count = 0
+}
+
+/// The tiles Zeo tries to walk, after the lost "not", the extra step and the fog.
+priv fn Level.stretch(l: Level, mut o: Outcome, walk: Walk, stage: Stage) -> i64 {
+    if walk.is_negated {
+        if !l.has(.Not) { return 0 }
+        o.fired.push(.Not)
+    }
+    let .Tiles(count) = walk.reach else { return ENDLESS }
+    if stage == .Full {
+        o.fired.push(.Fog)
+        return ENDLESS
+    }
+    if !l.has(.Extra) || walk.is_limited && stage == .Clear { return count }
+    o.fired.push(if walk.is_limited { .Fog } else { .Extra })
+    count + 1
+}
+
+priv fn Level.send_walk(l: Level, mut o: Outcome, walk: Walk, stage: Stage) {
+    let direction = l.turn(mut o, walk)
+    let tiles = l.stretch(mut o, walk, stage)
+    let walked = l.walk(mut o.state, direction, tiles)
+    if walk.is_negated { return }
+    // Zeo believes that it did what the prompt says.
+    let said = if walk.reach is .Tiles(count) { count } else { walked }
+    let step = walk.direction.step()
+    o.state.ghost.x = std.num.clamp(o.state.ghost.x + step.x * said, 0, l.width() - 1)
+    o.state.ghost.y = std.num.clamp(o.state.ghost.y + step.y * said, 0, l.height() - 1)
+}
+
+priv fn distance(difference: i64) -> i64 { std.num.max(difference, -difference) }
+
+/// Zeo counts the way from where it thinks it is, sideways first and then up or down.
+priv fn Level.send_to(l: Level, mut o: Outcome, place: Place) {
+    let target = l.position(place)
+    let across = target.x - o.state.ghost.x
+    let down = target.y - o.state.ghost.y
+    if o.state.ghost != o.state.zeo { o.fired.push(.Ghost) }
+    let _ = l.walk(mut o.state, if across > 0 { .East } else { .West }, distance(across))
+    let _ = l.walk(mut o.state, if down > 0 { .South } else { .North }, distance(down))
+    o.state.ghost = target
+}
+
+/// Zeo undoes the last walk, but not what it believes.
+priv fn Level.send_blame(l: Level, mut o: Outcome, before: State) {
+    if before.is_blamed { o.state.used = std.num.min(l.window, o.state.used + APOLOGY_COST) }
+    o.state.zeo = before.previous
+    o.state.previous = before.previous
+    o.state.is_blamed = true
+    o.fired.push(.Sorry)
+}
+
+priv fn Level.send_compact(l: Level, mut o: Outcome) {
+    o.state.used = (l.window + 3) / 4
+    o.state.is_compacted = true
+    o.state.ghost = l.entrance
+    o.fired.push(.Summary)
+}
+
+/// What a prompt does. Ask `can_send` first.
+pub fn Level.send(l: Level, before: State, card: Card) -> Outcome {
+    let o = Outcome { state: State { previous: before.zeo, is_blamed: false, used: before.used + card.cost, ..before }, fired: [] }
+    if card.action is .Go(walk) {
+        l.send_walk(mut o, walk, l.stage(before))
+    } else {
+        o.state.clear_rut()
+        match card.action {
+            .GoTo(place) => l.send_to(mut o, place)
+            .Look => { o.state.ghost = o.state.zeo }
+            .Blame => l.send_blame(mut o, before)
+            .Compact => l.send_compact(mut o)
+            .Go(_) => ()
+        }
+    }
+    if o.state.ending == .Open && !l.can_send_any(o.state) { o.state.ending = .Limit }
+    o
+}
+
+priv fn Level.can_send_any(l: Level, s: State) -> bool {
+    for card in l.cards {
+        if l.can_send(s, card) { return true }
+    }
+    false
+}
+
+priv fn direction_named(word: str) -> Option<Direction> {
+    match word {
+        "north" => .Some(.North)
+        "east" | "right" => .Some(.East)
+        "south" => .Some(.South)
+        "west" | "left" => .Some(.West)
+        _ => .None
+    }
+}
+
+priv fn place_named(word: str) -> Option<Place> {
+    match word {
+        "exit" => .Some(.Exit)
+        "chair" => .Some(.Chair)
+        "start" => .Some(.Entrance)
+        _ => .None
+    }
+}
+
+/// Reads the words of a walk card: a direction, then a number or "wall", then maybe "only".
+priv fn walk_named(words: Vec<str>, is_sided: bool) -> Option<Card> {
+    let .Some(direction) = direction_named(words[0]) else { return .None }
+    let is_limited = words.len() == 3 && words[2] == "only"
+    let reach: Reach = if words[1] == "wall" { .Wall } else {
+        let .Some(count) = (try std.text.parse_i64(words[1])).ok() else { return .None }
+        .Tiles(count)
+    }
+    let walk = Walk { direction, reach, is_limited, is_negated: false, is_sided }
+    .Some(Card { action: .Go(walk), cost: if is_limited { LIMITED_COST } else { WALK_COST } })
+}
+
+/// Makes a card from its name in the level data, such as "east-3", "east-3-only", "east-wall", "not-east",
+/// "your-left-3-only", "go-exit" or "look".
+pub fn card_named(name: str) -> Option<Card> {
+    match name {
+        "look" => return .Some(Card { action: .Look, cost: LOOK_COST })
+        "blame" => return .Some(Card { action: .Blame, cost: BLAME_COST })
+        "compact" => return .Some(Card { action: .Compact, cost: 0 })
+        _ => ()
+    }
+    let words = name.split("-")
+    if words.len() < 2 { return .None }
+    if words[0] == "go" {
+        let .Some(place) = place_named(words[1]) else { return .None }
+        return .Some(Card { action: .GoTo(place), cost: GO_TO_COST })
+    }
+    if words[0] == "not" {
+        let .Some(direction) = direction_named(words[1]) else { return .None }
+        let walk = Walk { direction, reach: .Wall, is_limited: false, is_negated: true, is_sided: false }
+        return .Some(Card { action: .Go(walk), cost: WALK_COST })
+    }
+    if words[0] == "your" { return walk_named([word.clone() for word in words.view_of()[1..]], true) }
+    walk_named(words, false)
+}

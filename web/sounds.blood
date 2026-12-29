@@ -1,0 +1,13 @@
+/// Names for the sounds. The number of each one is its place in web/public/sound.js. They are all effects: there is no music.
+namespace web
+
+@derive(Copy, Eq, Show)
+pub enum Sound { Click, Send, Open, Close, Step, Thud, Glitch, Fall, Phone, Warning, Note }
+
+const ALL_SOUNDS: [Sound; 11] = [.Click, .Send, .Open, .Close, .Step, .Thud, .Glitch, .Fall, .Phone, .Warning, .Note]
+
+/// Numbers start at 1, because 0 means that there is no sound.
+pub fn Sound.number(sound: Sound) -> u32 {
+    for i in 0..ALL_SOUNDS.len() { if ALL_SOUNDS[i] == sound { return i.to_u32() + 1 } }
+    0
+}

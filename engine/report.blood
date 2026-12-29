@@ -1,0 +1,118 @@
+/// What the player can see of a turn. Zeo's reply and the field notes only talk about this.
+namespace engine
+
+/// One thing that Zeo talks about.
+@derive(Copy, Eq, Show)
+pub enum Event {
+    Walked, ReachedWall, Extra, DroppedNot, Mirror, Arrived, Lost, Rut, Foggy, Full
+    Looked, Sorry, SorryAgain, Compacted, Blocked, Hole, Limit, Win
+}
+
+@derive(Eq, Show)
+pub struct Report {
+    pub events: Vec<Event>
+    /// The pattern that the player could see on the map.
+    pub seen: Option<Pattern>
+    pub tiles_walked: i64
+    /// The number in the prompt, or the tiles walked when it has no number.
+    pub tiles_asked: i64
+    /// The way Zeo really went.
+    pub direction: Direction
+    pub place: Option<Place>
+    pub position: Point
+    pub is_wall_hit: bool
+}
+
+priv fn Event.pattern(event: Event) -> Option<Pattern> {
+    match event {
+        .Extra => .Some(.Extra)
+        .DroppedNot => .Some(.Not)
+        .Mirror => .Some(.Mirror)
+        .Rut => .Some(.Rut)
+        .Foggy | .Full => .Some(.Fog)
+        .Sorry | .SorryAgain => .Some(.Sorry)
+        .Compacted => .Some(.Summary)
+        _ => .None
+    }
+}
+
+priv fn State.is_over(s: State) -> bool { s.ending == .Win || s.ending == .Hole }
+
+priv fn tiles_between(a: Point, b: Point) -> i64 { distance(a.x - b.x) + distance(a.y - b.y) }
+
+/// Names the one misreading that the map shows. A pattern that acted but changed nothing to see is not named.
+priv fn Level.walk_event(l: Level, before: State, walk: Walk, o: Outcome) -> Event {
+    let walked = tiles_between(before.zeo, o.state.zeo)
+    if o.fired.contains(.Rut) { return .Rut }
+    if o.fired.contains(.Mirror) { return .Mirror }
+    if o.fired.contains(.Not) { return .DroppedNot }
+    let .Tiles(asked) = walk.reach else {
+        if o.state.is_over() { return .Walked }
+        return if walked == 0 { .Blocked } else { .ReachedWall }
+    }
+    if walked > asked {
+        if !o.fired.contains(.Fog) { return .Extra }
+        return if l.stage(before) == .Full { .Full } else { .Foggy }
+    }
+    if walked == asked || o.state.is_over() { .Walked } else { .Blocked }
+}
+
+priv fn Level.main_event(l: Level, before: State, card: Card, o: Outcome) -> Event {
+    match card.action {
+        .Go(walk) => l.walk_event(before, walk, o)
+        .GoTo(place) => if o.state.zeo == l.position(place) { .Arrived } else { .Lost }
+        .Look => .Looked
+        .Blame => if before.is_blamed { .SorryAgain } else { .Sorry }
+        .Compact => .Compacted
+    }
+}
+
+priv fn Level.has_hit_wall(l: Level, before: State, card: Card, after: State) -> bool {
+    if after.is_over() { return false }
+    match card.action {
+        .GoTo(place) => after.zeo != l.position(place)
+        .Go(walk) => {
+            let walked = tiles_between(before.zeo, after.zeo)
+            walked == 0 || (walk.reach is .Tiles(asked) && walked < asked)
+        }
+        _ => false
+    }
+}
+
+priv fn real_direction(before: State, card: Card, fired: Vec<Pattern>) -> Direction {
+    let .Go(walk) = card.action else { return .North }
+    if fired.contains(.Rut) { return before.rut_direction ?? walk.direction }
+    if fired.contains(.Mirror) { walk.direction.mirrored() } else { walk.direction }
+}
+
+/// A plain "done" would hide a run that just ended, so then only the ending is said.
+priv fn events_of(main: Event, is_wall_hit: bool, ending: Ending) -> Vec<Event> {
+    let is_plain = main == .Walked || main == .Arrived
+    let last: Option<Event> = match ending {
+        .Win => .Some(.Win)
+        .Hole => .Some(.Hole)
+        .Limit => .Some(.Limit)
+        .Open => .None
+    }
+    let events: Vec<Event> = []
+    if !(is_plain && (ending == .Win || ending == .Hole)) { events.push(main) }
+    if is_wall_hit && main != .Blocked { events.push(.Blocked) }
+    if last is .Some(event) { events.push(event) }
+    events
+}
+
+pub fn Level.report(l: Level, before: State, card: Card, o: Outcome) -> Report {
+    let main = l.main_event(before, card, o)
+    let is_wall_hit = l.has_hit_wall(before, card, o.state)
+    let walked = tiles_between(before.zeo, o.state.zeo)
+    let is_misled = main == .Lost && o.fired.contains(.Ghost)
+    Report {
+        events: events_of(main, is_wall_hit, o.state.ending)
+        seen: if is_misled { .Some(.Ghost) } else { main.pattern() }
+        tiles_walked: walked
+        tiles_asked: if card.action is .Go(walk) && walk.reach is .Tiles(asked) { asked } else { walked }
+        direction: real_direction(before, card, o.fired)
+        place: if card.action is .GoTo(place) { .Some(place) } else { .None }
+        position: o.state.zeo, is_wall_hit
+    }
+}

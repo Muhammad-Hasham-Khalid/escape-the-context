@@ -1,0 +1,255 @@
+/// The game around a chat: pages, presses, time and what is saved. It draws nothing itself.
+namespace web
+
+@derive(Copy, Eq, Show)
+pub enum Page { Home, Levels, Play }
+
+pub struct Game {
+    pub canvas: Canvas
+    pub scene: Scene
+    page: Page
+    sheet: Option<Sheet>
+    progress: engine.Progress
+    run: engine.Run
+    view_state: ConsoleView
+    motion: Option<Motion>
+    /// Tiles of the current walk that were heard already.
+    steps_heard: i64
+    time: f64
+    /// The player asked the system for less motion.
+    is_calm: bool
+    sounds: Vec<Sound>
+    /// Both grow with each change, so the browser knows when to read again.
+    pub page_version: u32
+    pub save_version: u32
+}
+
+const LONGEST_FRAME: f64 = 0.1
+const FOGGY_MIST: u32 = 42
+const FULL_MIST: u32 = 88
+/// Where Zeo waits on the home page.
+const WAITING_PLACE: engine.Point = engine.Point { x: 0, y: 0 }
+
+priv fn ConsoleView.new() -> ConsoleView { ConsoleView { heard: 0, notes: [], is_over: false, losing: .None } }
+
+pub fn Game.new(saved: str, is_calm: bool) -> Game {
+    Game {
+        canvas: Canvas.new(1, 1), scene: Scene.new(), page: .Home, sheet: .None, progress: engine.Progress.load(saved)
+        run: engine.Run.new(1), view_state: ConsoleView.new(), motion: .None, steps_heard: 0, time: 0.0, is_calm
+        sounds: [], page_version: 1, save_version: 0
+    }
+}
+
+/// What the browser should remember.
+pub fn Game.save(g: Game) -> str { g.progress.save() }
+
+pub fn Game.html(g: Game) -> str {
+    let page = match g.page {
+        .Home => home_page(g.progress)
+        .Levels => levels_page(g.progress)
+        .Play => play_page(g.run, g.view_state, g.progress.is_muted)
+    }
+    if g.sheet is .Some(sheet) { "$page${sheet.html(g.progress)}" } else { page }
+}
+
+priv fn Game.play_sound(mut g: Game, sound: Sound) { if !g.progress.is_muted && !g.sounds.contains(sound) { g.sounds.push(sound) } }
+
+/// A sound to start now. Each one is given once.
+pub fn Game.next_sound(mut g: Game) -> Option<Sound> { try g.sounds.pop() }
+
+priv fn Game.show(mut g: Game, page: Page, floor: u64) {
+    g.page = page
+    g.sheet = .None
+    g.motion = .None
+    g.scene.visit(floor)
+}
+
+priv fn Game.start_chat(mut g: Game, id: u64) {
+    g.run = engine.Run.new(id)
+    g.view_state = ConsoleView.new()
+    g.motion = .None
+}
+
+priv fn Game.open_level(mut g: Game, id: u64) {
+    if id == 0 || id > engine.LEVEL_COUNT || !g.progress.is_open(id) { return g.show(.Levels, LOBBY) }
+    g.start_chat(id)
+    g.show(.Play, id)
+    if !g.progress.knows_rules { g.sheet = .Some(.Guide) }
+}
+
+priv fn Game.open_sheet(mut g: Game, sheet: Sheet) {
+    g.sheet = .Some(sheet)
+    g.play_sound(.Open)
+}
+
+priv fn Game.close_sheet(mut g: Game) {
+    if g.sheet == .Some(.Guide) && !g.progress.knows_rules {
+        g.progress.knows_rules = true
+        g.save_version += 1
+    }
+    g.sheet = .None
+    g.play_sound(.Close)
+}
+
+priv fn Game.toggle_sound(mut g: Game) {
+    g.progress.is_muted = !g.progress.is_muted
+    g.save_version += 1
+    g.play_sound(.Click)
+}
+
+/// Does what a button or a key asks for, such as "send:2" or "levels". Unknown words do nothing.
+pub fn Game.act(mut g: Game, words: str) {
+    let parts = words.split(":")
+    let number: u64 = if parts.len() == 2 { std.text.parse_u64(parts[1]) ?? 0 } else { 0 }
+    match parts[0] {
+        "send" => return g.send(number)
+        "skip" => return g.finish_motion()
+        "guide" => g.open_sheet(.Guide)
+        "notes" => g.open_sheet(.Notes)
+        "credits" => g.open_sheet(.Credits)
+        "close" => g.close_sheet()
+        "mute" => g.toggle_sound()
+        "home" => { g.play_sound(.Click); g.show(.Home, LOBBY) }
+        "levels" => { g.play_sound(.Click); g.show(.Levels, LOBBY) }
+        "play" => { g.play_sound(.Click); g.open_level(number) }
+        "new" => { g.play_sound(.Click); if g.page == .Play { g.start_chat(g.run.level.id) } }
+        _ => return
+    }
+    g.page_version += 1
+}
+
+/// Opens the page of an address, such as "level-3".
+pub fn Game.visit(mut g: Game, route: str) {
+    let parts = route.split("-")
+    if parts.len() == 2 && parts[0] == "level" { g.open_level(std.text.parse_u64(parts[1]) ?? 0) }
+    else if route == "levels" { g.show(.Levels, LOBBY) }
+    else { g.show(.Home, LOBBY) }
+    g.page_version += 1
+}
+
+/// Sends the prompt with this number at once.
+priv fn Game.send(mut g: Game, number: u64) {
+    if g.page != .Play || g.sheet.is_some() || number == 0 || number > g.run.level.cards.len() { return }
+    let card = g.run.level.cards[number - 1]
+    if !g.run.level.can_send(g.run.state(), card) { return }
+    g.finish_motion()
+    let before = g.run.state()
+    let _ = g.run.send(card)
+    g.play_sound(.Send)
+    g.motion = .Some(Motion.new(before, g.run.state(), card.action != .Blame))
+    g.steps_heard = 0
+    g.keep_win()
+    g.page_version += 1
+    if g.is_calm { g.finish_motion() }
+}
+
+/// Saves a win at once, so that leaving early does not lose it.
+priv fn Game.keep_win(mut g: Game) {
+    if g.run.state().ending != .Win { return }
+    let win = engine.Best { prompts: g.run.sent.len(), tokens: g.run.tokens().to_u64() }
+    g.progress.record_win(g.run.level.id, win)
+    g.save_version += 1
+}
+
+/// Zeo has arrived: the reply, its sounds and maybe a field note.
+priv fn Game.arrive(mut g: Game) {
+    let turn = g.run.sent.len()
+    if g.view_state.heard == turn { return }
+    g.view_state.heard = turn
+    g.play_arrival_sounds(turn)
+    if g.run.sent[turn - 1].report.seen is .Some(pattern) {
+        if g.progress.record_sighting(pattern) {
+            g.view_state.notes.push((turn, pattern))
+            g.play_sound(.Note)
+        }
+        g.save_version += 1
+    }
+    g.page_version += 1
+}
+
+priv fn Game.play_arrival_sounds(mut g: Game, turn: u64) {
+    let before = g.run.state_after(turn - 1)
+    let after = g.run.state_after(turn)
+    let action = g.run.sent[turn - 1].card.action
+    if g.run.sent[turn - 1].report.is_wall_hit { g.play_sound(.Thud) }
+    if action == .Blame || action == .Compact { g.play_sound(.Glitch) }
+    if after.ending == .Hole { g.play_sound(.Fall) }
+    if after.ending == .Win { g.play_sound(.Phone) }
+    let has_forgotten = after.used > before.used && g.run.level.stage(after) != g.run.level.stage(before)
+    if has_forgotten || after.ending == .Limit { g.play_sound(.Warning) }
+}
+
+/// Everything after the last step is over.
+priv fn Game.settle(mut g: Game) {
+    g.motion = .None
+    let ending = g.run.state().ending
+    if ending == .Open || g.view_state.is_over { return }
+    if ending != .Win { g.view_state.losing = g.run.losing_prompt() }
+    g.view_state.is_over = true
+    g.page_version += 1
+}
+
+/// Jumps to the end of the walk, for the next prompt or an impatient player.
+priv fn Game.finish_motion(mut g: Game) {
+    if g.motion.is_none() { return }
+    g.arrive()
+    g.settle()
+}
+
+priv fn Game.play_steps(mut g: Game, tiles: i64) {
+    if tiles <= g.steps_heard { return }
+    g.steps_heard = tiles
+    g.play_sound(.Step)
+}
+
+/// Moves time forward.
+pub fn Game.advance(mut g: Game, seconds: f64) {
+    let step = std.f64.clamp(seconds, 0.0, LONGEST_FRAME)
+    if !g.is_calm { g.time += step }
+    if g.sheet.is_some() { return }
+    let .Some(moving) = g.motion else { return }
+    let next = moving.later(step)
+    let tiles = next.tiles_walked()
+    let has_arrived = next.has_arrived()
+    let is_over = next.is_over()
+    g.motion = .Some(next)
+    g.play_steps(tiles)
+    if has_arrived { g.arrive() }
+    if is_over { g.settle() }
+}
+
+priv fn Game.mist(g: Game) -> u32 {
+    match g.run.level.stage(g.run.state_after(g.view_state.heard)) {
+        .Clear => 0
+        .Foggy => FOGGY_MIST
+        .Full => FULL_MIST
+    }
+}
+
+priv fn Game.resting_zeo(g: Game, state: engine.State) -> Actor { Actor { is_hidden: state.ending == .Hole, ..Actor.standing(state.zeo) } }
+
+/// Where Zeo walked with the last prompt. A complaint undoes it.
+priv fn Game.last_steps(g: Game) -> Vec<engine.Point> {
+    let count = g.run.sent.len()
+    if count == 0 || g.motion.is_some() || g.run.sent[count - 1].card.action == .Blame { return [] }
+    Motion.new(g.run.state_after(count - 1), g.run.state(), true).steps()
+}
+
+priv fn Game.cast(g: Game) -> Cast {
+    if g.page != .Play {
+        return Cast { zeo: .Some(Actor.standing(WAITING_PLACE)), ghost: .None, trail: [], rut: .None, mist: 0, is_calm: g.is_calm }
+    }
+    let state = g.run.state()
+    Cast {
+        zeo: .Some(if g.motion is .Some(motion) { motion.zeo() } else { g.resting_zeo(state) })
+        ghost: .Some(if g.motion is .Some(motion) { motion.ghost() } else { Actor.standing(state.ghost) })
+        trail: g.last_steps()
+        rut: if g.motion.is_none() && state.rut_count >= 2 { state.rut_direction } else { .None }
+        mist: g.mist(), is_calm: g.is_calm
+    }
+}
+
+pub fn Game.draw(mut g: Game) {
+    let cast = g.cast()
+    g.scene.draw(mut g.canvas, cast, g.time)
+}

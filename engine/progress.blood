@@ -1,0 +1,92 @@
+/// What the browser remembers between two visits.
+namespace engine
+
+/// The best win of a level: fewer prompts first, then fewer tokens.
+@derive(Copy, Eq, Show)
+pub struct Best { pub prompts: u64, pub tokens: u64 }
+
+@derive(Eq, Show)
+pub struct Progress {
+    /// One place for each level.
+    pub best: Vec<Option<Best>>
+    /// How often the player saw each pattern, in the order of `PATTERNS`.
+    pub sightings: Vec<u64>
+    pub is_muted: bool
+    /// The player has read how to play.
+    pub knows_rules: bool
+}
+
+const SIGHTINGS_FOR_NOTE: u64 = 2
+/// The first part of a save. Another version starts over.
+const SAVE_VERSION: str = "1"
+
+pub fn Progress.new() -> Progress {
+    Progress { best: Vec.filled(LEVEL_COUNT, .None), sightings: Vec.filled(PATTERN_COUNT, 0), is_muted: false, knows_rules: false }
+}
+
+pub fn Pattern.index(pattern: Pattern) -> u64 {
+    for i in 0..PATTERN_COUNT {
+        if PATTERNS[i] == pattern { return i }
+    }
+    0
+}
+
+pub fn Progress.is_solved(p: Progress, id: u64) -> bool { p.best[id - 1].is_some() }
+
+/// A level opens after a win on the one before.
+pub fn Progress.is_open(p: Progress, id: u64) -> bool { id == 1 || p.is_solved(id) || p.is_solved(id - 1) }
+
+/// The first level without a win, or the last level.
+pub fn Progress.next_level(p: Progress) -> u64 {
+    for id in 1..=LEVEL_COUNT {
+        if !p.is_solved(id) { return id }
+    }
+    LEVEL_COUNT
+}
+
+pub fn Progress.record_win(mut p: Progress, id: u64, win: Best) {
+    if p.best[id - 1] is .Some(best) {
+        if best.prompts < win.prompts || best.prompts == win.prompts && best.tokens <= win.tokens { return }
+    }
+    p.best[id - 1] = .Some(win)
+}
+
+pub fn Progress.has_note(p: Progress, pattern: Pattern) -> bool { p.sightings[pattern.index()] >= SIGHTINGS_FOR_NOTE }
+
+/// Counts a sighting and says whether it wrote a new field note.
+pub fn Progress.record_sighting(mut p: Progress, pattern: Pattern) -> bool {
+    p.sightings[pattern.index()] += 1
+    p.sightings[pattern.index()] == SIGHTINGS_FOR_NOTE
+}
+
+/// The save is four parts: version, best results, sightings and settings.
+/// For example "1|5:16,-,-,-,-,-,-,-,-,-,-,-|2,0,0,0,0,0,0,0|muted known".
+pub fn Progress.save(p: Progress) -> str {
+    let best = [if win is .Some(b) { "${b.prompts}:${b.tokens}" } else { "-" } for win in p.best]
+    let sightings = ["$count" for count in p.sightings]
+    let muted = if p.is_muted { "muted" } else { "" }
+    let known = if p.knows_rules { "known" } else { "" }
+    "$SAVE_VERSION|${std.text.join(best, ",")}|${std.text.join(sightings, ",")}|$muted $known"
+}
+
+priv fn number(text: str) -> Option<u64> { (try std.text.parse_u64(text)).ok() }
+
+priv fn best_from(text: str) -> Option<Best> {
+    let parts = text.split(":")
+    if parts.len() != 2 { return .None }
+    .Some(Best { prompts: number(parts[0])?, tokens: number(parts[1])? })
+}
+
+/// Reads a save. Whatever cannot be read starts over, so an old or broken save never stops the game.
+pub fn Progress.load(saved: str) -> Progress {
+    let p = Progress.new()
+    let parts = saved.split("|")
+    if parts.len() != 4 || parts[0] != SAVE_VERSION { return p }
+    let best = parts[1].split(",")
+    for i in 0..std.num.min(best.len(), LEVEL_COUNT) { p.best[i] = best_from(best[i]) }
+    let sightings = parts[2].split(",")
+    for i in 0..std.num.min(sightings.len(), PATTERN_COUNT) { p.sightings[i] = number(sightings[i]) ?? 0 }
+    p.is_muted = parts[3].contains("muted")
+    p.knows_rules = parts[3].contains("known")
+    p
+}

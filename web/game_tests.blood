@@ -1,0 +1,164 @@
+/// Plays the game the way a person does: with presses and time.
+namespace web
+
+/// Longer than any walk, in frames of a tenth of a second.
+const LONG_WAIT: u64 = 80
+
+/// A player who knows the rules and has not won anything yet.
+const NEW_PLAYER: str = "1|-,-,-,-,-,-,-,-,-,-,-,-|0,0,0,0,0,0,0,0| known"
+
+priv fn wait(mut g: Game) { for _ in 0..LONG_WAIT { g.advance(0.1) } }
+
+priv fn sounds_now(mut g: Game) -> Vec<Sound> {
+    let sounds: Vec<Sound> = []
+    while g.next_sound() is .Some(sound) { sounds.push(sound) }
+    sounds
+}
+
+/// A game on the first level.
+priv fn started() -> Game {
+    let g = Game.new(NEW_PLAYER, false)
+    g.act("play:1")
+    let _ = sounds_now(mut g)
+    move g
+}
+
+priv fn win(mut g: Game, id: u64) {
+    let level = engine.Level.load(id)
+    for card in engine.winning_cards(id) {
+        for i in 0..level.cards.len() { if level.cards[i] == card { g.act("send:${i + 1}"); break } }
+    }
+    wait(mut g)
+}
+
+test "the first page has a way to play and to learn how" {
+    let html = Game.new("", false).html()
+    assert html.contains("data-act=\"play:1\"") && html.contains("data-act=\"guide\"") && html.contains("data-act=\"levels\"")
+}
+
+test "a new player sees how to play before the first maze, and only once" {
+    let g = Game.new("", false)
+    g.act("play:1")
+    assert g.html().contains("<dialog")
+    g.act("close")
+    assert !g.html().contains("<dialog")
+    let later = Game.new(g.save(), false)
+    later.act("play:1")
+    assert !later.html().contains("<dialog")
+}
+
+test "one press sends a prompt" {
+    let g = started()
+    g.act("send:1")
+    assert g.html().contains("class=\"you\"")
+    assert sounds_now(mut g).contains(.Send)
+}
+
+test "Zeo answers after the walk and not before" {
+    let g = started()
+    g.act("send:1")
+    assert g.html().contains("is-waiting")
+    wait(mut g)
+    assert !g.html().contains("is-waiting") && g.html().contains("reply is-new")
+}
+
+test "the next prompt does not wait for the walk" {
+    let g = started()
+    g.act("send:1")
+    g.act("send:3")
+    wait(mut g)
+    assert !g.html().contains("is-waiting") && g.html().contains("6K of 28K")
+}
+
+test "a press on the maze ends the walk" {
+    let g = started()
+    g.act("send:1")
+    g.act("skip")
+    assert !g.html().contains("is-waiting")
+}
+
+test "without motion Zeo answers at once" {
+    let g = Game.new(NEW_PLAYER, true)
+    g.act("play:1")
+    g.act("send:1")
+    assert !g.html().contains("is-waiting")
+}
+
+test "every level can be won with presses, one after the other" {
+    let g = Game.new(NEW_PLAYER, false)
+    for id in 1..=engine.LEVEL_COUNT {
+        g.act("play:$id")
+        assert g.html().contains("data-route=\"level-$id\"")
+        win(mut g, id)
+        assert g.html().contains("Zeo is out")
+    }
+}
+
+test "a win is saved before the walk is over" {
+    let g = started()
+    let version = g.save_version
+    for card in engine.winning_cards(1) {
+        let level = engine.Level.load(1)
+        for i in 0..level.cards.len() { if level.cards[i] == card { g.act("send:${i + 1}"); break } }
+    }
+    assert g.save_version > version && g.save().starts_with("1|5:15")
+}
+
+test "a locked level opens the list of levels" {
+    let g = Game.new(NEW_PLAYER, false)
+    for route in ["level-5", "level-0", "level-99", "level-x"] {
+        g.visit(route)
+        assert g.html().contains("data-route=\"levels\"")
+    }
+}
+
+test "words that are no press change nothing" {
+    let g = started()
+    let before = g.html()
+    for words in ["", "send", "send:0", "send:9", "send:-1", "dance", ":"] { g.act(words) }
+    assert g.html() == before
+}
+
+test "no prompt is sent behind an open dialog" {
+    let g = started()
+    g.act("guide")
+    g.act("send:1")
+    assert !g.html().contains("class=\"you\"")
+}
+
+test "a full context ends the chat and shows the prompt that lost it" {
+    let g = started()
+    for _ in 0..9 { g.act("send:2") }
+    wait(mut g)
+    assert g.html().contains("The context is full") && g.html().contains("is-losing")
+}
+
+test "a new chat starts from the beginning" {
+    let g = started()
+    g.act("send:1")
+    wait(mut g)
+    g.act("new")
+    assert g.html().contains("0K of 28K") && !g.html().contains("class=\"you\"")
+}
+
+test "a muted game makes no sound, and remembers it" {
+    let g = started()
+    g.act("mute")
+    let _ = sounds_now(mut g)
+    g.act("send:1")
+    wait(mut g)
+    assert sounds_now(mut g).is_empty()
+    assert Game.new(g.save(), false).html().contains("Sound is off")
+}
+
+test "the shared result does not show the prompts that won" {
+    let g = Game.new(NEW_PLAYER, false)
+    g.act("play:1")
+    win(mut g, 1)
+    let shared = g.html().split("data-share=\"")[1].split("\"")[0]
+    for card in engine.Level.load(1).cards { assert !shared.contains(prompt_text(card, 1)) }
+}
+
+test "every sound has its own number" {
+    assert Sound.Click.number() == 1 && Sound.Note.number() == 11
+}

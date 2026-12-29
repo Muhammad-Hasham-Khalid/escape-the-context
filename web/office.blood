@@ -1,0 +1,94 @@
+/// The floor of the building around a maze, or the lobby of the home page: what the ground is and what stands on it.
+/// It has no end. The same place always looks the same.
+namespace web
+
+pub const TILE: i64 = 32
+/// The lobby of the home page has this number, and each level has its own floor.
+pub const LOBBY: u64 = 0
+/// How far a hall leads away from an entrance.
+const HALL_LENGTH: i64 = 40
+
+/// Something with a fixed place. `x` is its middle and `y` the line it stands on, in tiles.
+@derive(Copy)
+pub struct Fixture { pub kind: FixtureKind, pub x: f64, pub y: f64 }
+
+@derive(Copy, Eq, Show)
+pub enum FixtureKind { Booth, Chair, Pills, Pillar, Reception, Computer, Phone, Sofa, Planter { size: u64 }, Plant { species: u64 } }
+
+pub struct Office {
+    pub seed: u64
+    pub maze: Option<engine.Level>
+    /// The line, in tiles, where the window wall stands. There is no building above it.
+    pub wall_line: i64
+    /// Boxes in tiles, of marble, of the maze's floor, of carpet with a border, and where the floor is gone.
+    pub lobbies: Vec<Region>
+    pub halls: Vec<Region>
+    pub rugs: Vec<Region>
+    pub gaps: Vec<Region>
+    pub fixtures: Vec<Fixture>
+}
+
+/// A number from 0 to 1 that belongs to a place. `salt` gives another number for the same place.
+@overflow(wrap)
+pub fn chance(seed: u64, x: i64, y: i64, salt: u64) -> f64 {
+    let mixed = seed * 0x9e37_79b9_7f4a_7c15 ^ (x + 100000).to_u64() * 0xbf58_476d_1ce4_e5b9 ^ (y + 100000).to_u64() * 0x94d0_49bb_1331_11eb ^ salt * 0xd6e8_feb8_6659_fd93
+    let first = (mixed ^ mixed >> 30) * 0xbf58_476d_1ce4_e5b9
+    let second = (first ^ first >> 27) * 0x94d0_49bb_1331_11eb
+    ((second ^ second >> 31) >> 40).to_f64() / 16777216.0
+}
+
+priv fn is_in_any(boxes: Vec<Region>, x: i64, y: i64) -> bool {
+    for box in boxes { if box.contains(x, y) { return true } }
+    false
+}
+
+pub fn Office.maze_box(o: Office) -> Option<Region> {
+    if o.maze is .Some(level) { .Some(Region { x: 0, y: 0, width: level.width(), height: level.height() }) } else { .None }
+}
+
+pub fn Office.is_in_maze(o: Office, x: i64, y: i64) -> bool { if o.maze_box() is .Some(box) { box.contains(x, y) } else { false } }
+
+/// The walls of a maze are cubicles.
+pub fn Office.is_cubicle(o: Office, x: i64, y: i64) -> bool {
+    if o.maze is .Some(level) { o.is_in_maze(x, y) && level.is_wall(engine.Point { x, y }) } else { false }
+}
+
+pub fn Office.is_gap(o: Office, x: i64, y: i64) -> bool {
+    if o.maze is .Some(level) && level.is_hole(engine.Point { x, y }) { return true }
+    is_in_any(o.gaps, x, y)
+}
+
+pub fn Office.is_hall(o: Office, x: i64, y: i64) -> bool {
+    if o.is_in_maze(x, y) { !o.is_cubicle(x, y) } else { is_in_any(o.halls, x, y) }
+}
+
+pub fn Office.is_lobby(o: Office, x: i64, y: i64) -> bool { is_in_any(o.lobbies, x, y) }
+
+pub fn Office.is_rug(o: Office, x: i64, y: i64) -> bool { is_in_any(o.rugs, x, y) }
+
+/// The lobby of the home page. Zeo waits at 0, 0, between the two red chairs and a hole in the world.
+pub fn Office.lobby() -> Office {
+    Office {
+        seed: 7, maze: .None, wall_line: -5
+        lobbies: [Region { x: -14, y: -5, width: 30, height: 11 }], halls: [], rugs: [Region { x: -7, y: 0, width: 6, height: 3 }]
+        gaps: [Region { x: 2, y: -1, width: 7, height: 4 }, Region { x: 3, y: -2, width: 4, height: 1 }, Region { x: 4, y: 3, width: 4, height: 1 }]
+        fixtures: [
+            Fixture { kind: .Chair, x: -5.7, y: 2.0 }, Fixture { kind: .Pills, x: -4.0, y: 2.2 }, Fixture { kind: .Chair, x: -2.3, y: 2.0 }
+            Fixture { kind: .Booth, x: 9.9, y: -2.4 }, Fixture { kind: .Reception, x: -4.0, y: -2.2 }
+            Fixture { kind: .Computer, x: -4.6, y: -2.1 }, Fixture { kind: .Phone, x: -3.3, y: -2.1 }
+            Fixture { kind: .Pillar, x: -0.6, y: -3.3 }, Fixture { kind: .Pillar, x: 8.0, y: -3.3 }
+            Fixture { kind: .Planter(0), x: 0.6, y: 5.4 }, Fixture { kind: .Sofa, x: -4.0, y: 5.2 }
+            Fixture { kind: .Plant(2), x: 10.4, y: 1.2 }, Fixture { kind: .Plant(3), x: 10.4, y: 4.6 }, Fixture { kind: .Plant(0), x: -7.4, y: 5.2 }
+        ]
+    }
+}
+
+/// The floor around the maze of a level.
+pub fn Office.around(id: u64) -> Office {
+    let level = engine.Level.load(id)
+    let halls: Vec<Region> = []
+    if level.entrance.x == 0 { halls.push(Region { x: -HALL_LENGTH, y: level.entrance.y, width: HALL_LENGTH, height: 1 }) }
+    Office { seed: id * 31 + 5, maze: .Some(move level), wall_line: -2, lobbies: [], halls: move halls, rugs: [], gaps: [], fixtures: [] }
+}
+
+pub fn Office.of(id: u64) -> Office { if id == LOBBY { Office.lobby() } else { Office.around(id) } }

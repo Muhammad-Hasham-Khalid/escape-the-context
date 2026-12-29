@@ -1,0 +1,134 @@
+/// The page of a level: the window onto the maze, the chat and the prompts.
+namespace web
+
+/// What the page shows of a run. `heard` prompts have been answered, and the rest are still on their way.
+pub struct ConsoleView {
+    pub heard: u64
+    /// The field notes that this chat wrote, each with the number of its prompt.
+    pub notes: Vec<(u64, engine.Pattern)>
+    /// The debrief waits until Zeo has fallen or left.
+    pub is_over: bool
+    /// The first prompt after which nothing could win.
+    pub losing: Option<u64>
+}
+
+priv fn stage_name(stage: engine.Stage) -> view str {
+    match stage {
+        .Clear => "Clear"
+        .Foggy => "Foggy"
+        .Full => "Full"
+    }
+}
+
+priv fn meter(level: engine.Level, state: engine.State) -> str {
+    let share = state.used * 100 / level.window
+    let has_stages = level.has(.Fog)
+    let stage = level.stage(state)
+    let marks: view str = if has_stages { "<span class=\"mark\" style=\"left:50%\"></span><span class=\"mark\" style=\"left:80%\"></span>" } else { "" }
+    let name = if has_stages { " · ${stage_name(stage)}" } else { "" }
+    "<div class=\"context is-${stage_name(stage)}\" style=\"--window:${level.window}\"><span class=\"label\">Context$name</span><span class=\"amount\">${state.used}K of ${level.window}K</span><span class=\"meter\"><span class=\"fill\" style=\"width:$share%\"></span><span class=\"preview\" style=\"left:$share%\"></span>$marks</span></div>"
+}
+
+priv fn legend(level: engine.Level) -> str {
+    let chair = if level.chair.is_some() { "<li>${icon(CHAIR, 1)}Red chair</li>" } else { "" }
+    "<ul class=\"legend\"><li>${zeo_icon(1)}Zeo</li><li><span class=\"ghost\">${zeo_icon(1)}</span>Where Zeo thinks it is</li><li>${icon(BOOTH, 1)}Exit</li>$chair</ul>"
+}
+
+priv fn intro(level: engine.Level) -> str {
+    let goal = if level.mode == .Through {
+        "Zeo is at the entrance and knows it. Get Zeo to the exit before the context is full."
+    } else {
+        "You join in the middle of an old chat. ${level.used_at_start}K is already used, and Zeo is not where Zeo thinks. There are two exits."
+    }
+    // Only the first level with the fog explains its marks.
+    let marks: view str = if level.patterns[level.patterns.len() - 1] == .Fog { " The context bar has marks at 50% and 80%. Something changes there." } else { "" }
+    let first: view str = if level.id == 1 { " Press a prompt below to send it." } else { "" }
+    "<div class=\"system\"><p>$goal$marks$first</p>${legend(level)}</div>"
+}
+
+/// One prompt and what Zeo said to it.
+priv fn turn(run: engine.Run, view_state: ConsoleView, i: u64) -> str {
+    let sent = run.sent[i]
+    let is_last = i + 1 == view_state.heard
+    let look: view str = if is_last { "reply is-new" } else { "reply" }
+    let question = "<p class=\"you\"><span class=\"who\">You</span>${prompt_text(sent.card, run.level.id)}</p>"
+    if i >= view_state.heard { return "$question<p class=\"reply is-waiting\" aria-hidden=\"true\">...</p>" }
+    let answer = std.text.join(["<p class=\"$look\"><span class=\"who\">Zeo</span>${bold(line)}</p>" for line in reply_lines(sent, i + 1)], "")
+    let written = std.text.join(["<p class=\"system\">New field note: ${field_note(entry.1).title}</p>" for entry in view_state.notes if entry.0 == i + 1], "")
+    "$question$answer$written"
+}
+
+priv fn chat(run: engine.Run, view_state: ConsoleView) -> str {
+    let turns = std.text.join([turn(run, view_state, i) for i in 0..run.sent.len()], "")
+    "<section class=\"chat\" aria-label=\"Chat with Zeo\" tabindex=\"0\" data-scroll=\"${if run.sent.is_empty() { "start" } else { "end" }}\">${intro(run.level)}$turns</section>"
+}
+
+/// Says why a prompt cannot be sent, so nobody has to guess.
+priv fn obstacle(level: engine.Level, state: engine.State, card: engine.Card) -> view str {
+    if level.can_send(state, card) || state.ending != .Open { return "" }
+    if card.action != .Compact { return "Does not fit any more" }
+    if state.is_compacted { "Works once in a chat" } else { "Works from 50% context" }
+}
+
+priv fn card_button(run: engine.Run, i: u64) -> str {
+    let card = run.level.cards[i]
+    let state = run.state()
+    let is_ready = run.level.can_send(state, card)
+    let why = obstacle(run.level, state, card)
+    let reason = if why == "" { "" } else { "<span class=\"why\">$why</span>" }
+    let lock: view str = if is_ready { "" } else { " disabled" }
+    "<li><button type=\"button\" class=\"card\" data-act=\"send:${i + 1}\" data-cost=\"${card.cost}\"$lock><span class=\"key\" aria-hidden=\"true\">${i + 1}</span><span class=\"words\">${prompt_text(card, run.level.id)}$reason</span><span class=\"cost\">${card.cost}K</span></button></li>"
+}
+
+priv fn cards(run: engine.Run) -> str {
+    let buttons = std.text.join([card_button(run, i) for i in 0..run.level.cards.len()], "")
+    "<section class=\"prompts\"><ol aria-label=\"Prompts\">$buttons</ol></section>"
+}
+
+priv fn ending_title(ending: engine.Ending) -> view str {
+    match ending {
+        .Win => "Zeo is out"
+        .Hole => "Zeo fell into a hole"
+        _ => "The context is full"
+    }
+}
+
+priv fn sent_list(run: engine.Run, losing: Option<u64>) -> str {
+    let rows = ["<li${if losing == .Some(i + 1) { " class=\"is-losing\"" } else { "" }}>${prompt_text(run.sent[i].card, run.level.id)} <span class=\"cost\">${run.sent[i].tokens}K</span></li>" for i in 0..run.sent.len()]
+    "<ol class=\"sent\" aria-label=\"Your prompts\" tabindex=\"0\">${std.text.join(rows, "")}</ol>"
+}
+
+priv fn debrief(run: engine.Run, losing: Option<u64>) -> str {
+    let ending = run.state().ending
+    let result = "${count_of(run.sent.len().to_i64(), "prompt")}, ${run.tokens()}K spent"
+    let lesson = if losing is .Some(number) { "<p class=\"lesson\">This chat could not be won after prompt $number.</p>" }
+        else if run.level.id == engine.LEVEL_COUNT { "<p class=\"lesson\">That was the last maze. Zeo takes full credit.</p>" }
+        else { "" }
+    let share = "<button type=\"button\" class=\"button\" data-share=\"$GAME_NAME|${run.level.id}. ${level_name(run.level.id)}|$result|Can you out-prompt Zeo?|$FOOTER\">Save a picture</button>"
+    let actions = if ending != .Win { main_button("new", "New chat") }
+        else if run.level.id < engine.LEVEL_COUNT { "${main_button("play:${run.level.id + 1}", "Next level")}$share${button("new", "button", "Play again")}" }
+        else { "${main_button("levels", "Levels")}$share" }
+    let look: view str = if ending == .Win { "debrief is-win" } else { "debrief" }
+    "<section class=\"$look\"><h2>${ending_title(ending)}</h2><p>$result</p>$lesson${sent_list(run, losing)}<div class=\"actions\">$actions</div></section>"
+}
+
+/// The words for a screen reader after each turn.
+priv fn announcement(run: engine.Run, view_state: ConsoleView) -> str {
+    if view_state.heard == 0 { return "" }
+    let lines = [plain(line) for line in reply_lines(run.sent[view_state.heard - 1], view_state.heard)]
+    "${std.text.join(lines, " ")} ${positions(run.state_after(view_state.heard))}"
+}
+
+priv fn positions(state: engine.State) -> str { "Zeo is at ${tile_name(state.zeo)}. Zeo thinks it is at ${tile_name(state.ghost)}." }
+
+pub fn play_page(run: engine.Run, view_state: ConsoleView, is_muted: bool) -> str {
+    let id = run.level.id
+    let title = "$id. ${level_name(id)}"
+    let right = "${button("new", "button is-small", "New chat")}${button("notes", "button is-small", "Notes")}${button("guide", "button is-small", "How to play")}${mute_button(is_muted, "button is-small")}"
+    let bar = top_bar(title, button("levels", "button is-small", "Levels"), right)
+    let where_all_are = positions(run.state_after(view_state.heard))
+    let tiles = "data-columns=\"${run.level.width()}\" data-rows=\"${run.level.height()}\""
+    let window = "<div class=\"window\"><div data-window $tiles data-act=\"skip\" role=\"img\" aria-label=\"Maze. $where_all_are\"></div><p class=\"positions\">$where_all_are</p></div>"
+    let bottom = if view_state.is_over { debrief(run, view_state.losing) } else { cards(run) }
+    PageHead { route: "level-$id", title, look: "play" }.page("$bar$window<section class=\"console\">${meter(run.level, run.state())}${chat(run, view_state)}$bottom</section><p class=\"hidden\" data-announce>${announcement(run, view_state)}</p>")
+}

@@ -1,0 +1,40 @@
+/// One chat: the prompts that were sent and what came of them.
+namespace engine
+
+pub struct Sent { pub card: Card, pub tokens: i64, pub state: State, pub report: Report }
+
+pub struct Run { pub level: Level, pub sent: Vec<Sent> }
+
+pub fn Run.new(id: u64) -> Run { Run { level: Level.load(id), sent: [] } }
+
+/// The state after the first `count` prompts.
+pub fn Run.state_after(r: Run, count: u64) -> State { if count == 0 { r.level.start() } else { r.sent[count - 1].state } }
+
+pub fn Run.state(r: Run) -> State { r.state_after(r.sent.len()) }
+
+/// Sends a card and says whether it fitted into the window.
+pub fn Run.send(mut r: Run, card: Card) -> bool {
+    let before = r.state()
+    if !r.level.can_send(before, card) { return false }
+    let outcome = r.level.send(before, card)
+    // A summary makes the window emptier, so it spends nothing.
+    let tokens = std.num.max(outcome.state.used - before.used, 0)
+    let report = r.level.report(before, card, outcome)
+    r.sent.push(Sent { card, tokens, state: outcome.state, report })
+    true
+}
+
+pub fn Run.tokens(r: Run) -> i64 {
+    let total: i64 = 0
+    for sent in r.sent { total += sent.tokens }
+    total
+}
+
+/// The number of the first prompt after which no path wins, or nothing while a win is still possible.
+pub fn Run.losing_prompt(r: Run) -> Option<u64> {
+    let known: Map<State, Tally> = Map.new()
+    for i in 0..r.sent.len() {
+        if r.level.tally(r.sent[i].state, mut known).wins == 0 { return .Some(i + 1) }
+    }
+    .None
+}

@@ -1,0 +1,108 @@
+namespace engine
+
+fn run_in(move level: Level, names: str) -> Run {
+    let run = Run { level: move level, sent: [] }
+    for card in cards_named(names) { assert run.send(card) }
+    run
+}
+
+fn last_report(move level: Level, names: str) -> Report {
+    let run = run_in(move level, names)
+    let report: Report = run.sent[run.sent.len() - 1].report.clone()
+    report
+}
+
+test "a report names the extra step only when Zeo really took it" {
+    let extra = last_report(open_room([.Extra], 0), "east-2")
+    assert extra.events == [.Extra] && extra.seen == .Some(.Extra) && extra.tiles_asked == 2 && extra.tiles_walked == 3
+    let stopped = last_report(open_room([.Extra], 0), "east-4")
+    assert stopped.events == [.Walked] && stopped.seen == .None
+}
+
+test "a report adds the wall when a wall cuts a walk short" {
+    let short = last_report(open_room([.Not], 0), "east-6-only")
+    assert short.events == [.Blocked] && short.is_wall_hit
+    let first = last_report(open_room([.Not], 0), "not-east")
+    assert first.events == [.DroppedNot] && !first.is_wall_hit
+    let second = last_report(open_room([.Not], 0), "not-east not-east")
+    assert second.events == [.DroppedNot, .Blocked] && second.is_wall_hit
+}
+
+test "the rut beats the mirror, and the direction is the one Zeo took" {
+    let rut = last_report(open_room([.Mirror, .Rut], 0), "north-1-only north-1-only your-left-2-only")
+    assert rut.events == [.Rut] && rut.direction == .North
+    let mirror = last_report(open_room([.Mirror], 0), "your-left-3-only")
+    assert mirror.events == [.Mirror] && mirror.direction == .East
+}
+
+test "a report tells foggy from full" {
+    assert last_report(open_room([.Extra, .Fog], 50), "east-2-only").events == [.Foggy]
+    assert last_report(open_room([.Extra, .Fog], 80), "east-2-only").events == [.Full]
+}
+
+test "a go to card is lost only when Zeo is not at the place" {
+    let there = last_report(open_room([.Ghost], 0), "go-chair")
+    assert there.events == [.Arrived] && there.seen == .None
+    let lost = last_report(Level { dream: .Some(Point { x: 8, y: 8 }), ..open_room([.Ghost], 0) }, "go-chair")
+    assert lost.events == [.Lost, .Blocked] && lost.seen == .Some(.Ghost)
+}
+
+test "a plain walk that ends the run only talks about the ending" {
+    let run = Run.new(1)
+    for card in winning_cards(1) { assert run.send(card) }
+    assert run.sent[run.sent.len() - 1].report.events == [.Win]
+}
+
+test "a run refuses a card that does not fit" {
+    let run = Run { level: Level { window: 5, ..open_room([], 0) }, sent: [] }
+    assert !run.send(Card { action: .Look, cost: 9 })
+    assert run.sent.is_empty()
+}
+
+test "a run counts the longer second apology and nothing for the summary" {
+    assert run_in(Level { window: 30, ..open_room([.Sorry], 0) }, "blame blame compact").tokens() == 15
+}
+
+test "a run finds the prompt that lost the chat" {
+    assert run_in(Level.load(6), "go-chair north-3-only look go-chair").losing_prompt() == .Some(3)
+}
+
+test "a winning run has no losing prompt" {
+    for id in 1..=LEVEL_COUNT {
+        let run = Run.new(id)
+        for card in winning_cards(id) { assert run.send(card) }
+        assert run.state().ending == .Win && run.losing_prompt() == .None
+    }
+}
+
+test "a win opens the next level" {
+    let p = Progress.new()
+    assert p.is_open(1) && !p.is_open(2) && p.next_level() == 1
+    p.record_win(1, Best { prompts: 6, tokens: 20 })
+    assert p.is_open(2) && !p.is_open(3) && p.next_level() == 2
+}
+
+test "progress keeps the win with the fewest prompts and then the fewest tokens" {
+    let p = Progress.new()
+    for win in [Best { prompts: 6, tokens: 20 }, Best { prompts: 7, tokens: 10 }] { p.record_win(1, win) }
+    assert p.best[0] == .Some(Best { prompts: 6, tokens: 20 })
+    p.record_win(1, Best { prompts: 6, tokens: 19 })
+    assert p.best[0] == .Some(Best { prompts: 6, tokens: 19 })
+}
+
+test "the second sighting writes a field note, once" {
+    let p = Progress.new()
+    let is_new = [p.record_sighting(.Rut) for _ in 0..3]
+    assert is_new == [false, true, false] && p.has_note(.Rut) && !p.has_note(.Fog)
+}
+
+test "a save gives back the same progress" {
+    let p = Progress { is_muted: true, knows_rules: true, ..Progress.new() }
+    p.record_win(3, Best { prompts: 5, tokens: 21 })
+    let _ = p.record_sighting(.Fog)
+    assert Progress.load(p.save()) == p
+}
+
+test "a broken save starts over instead of failing" {
+    for saved in ["", "nope", "{\"a\":1}", "2|5:16|1|muted", "1|x:y,5|a,b|"] { assert Progress.load(saved) == Progress.new() }
+}

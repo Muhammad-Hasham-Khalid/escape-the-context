@@ -1,0 +1,8 @@
+.DS_Store
+.scratch/
+.toolchain/
+.wrangler/
+graft/
+__pycache__/
+# The design notes give all answers away.
+Context Crab build plan/

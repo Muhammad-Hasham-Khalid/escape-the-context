@@ -1,0 +1,158 @@
+/// How Zeo gets from one state to the next. The rules already know the end, this only shows the way.
+namespace web
+
+const SECONDS_PER_TILE: f64 = 0.13
+const SHORTEST_TURN: f64 = 0.3
+/// How long a fall or a win takes after the last step.
+const ENDING_SECONDS: f64 = 0.8
+const STEPS_PER_SECOND: f64 = 14.0
+const WALK_FRAMES: u64 = 8
+/// How the frames of Zeo lie in the atlas. The feet are this far below the upper edge.
+const ZEO_WIDTH: i64 = 40
+const ZEO_HEIGHT: i64 = 52
+const ZEO_FEET: i64 = 48
+/// Where Zeo's feet are inside of a tile.
+const STANDING_LINE: i64 = 25
+const FALL_DEPTH: f64 = 56.0
+const HOP_HEIGHT: f64 = 14.0
+
+/// Zeo or the picture that Zeo has of itself, at a place in pixels of the office.
+@derive(Copy)
+pub struct Actor {
+    pub x: i64
+    /// Where the feet are.
+    pub y: i64
+    pub direction: engine.Direction
+    pub frame: u64
+    /// How far Zeo is down in a hole.
+    pub sunk: i64
+    /// How far Zeo is above the ground.
+    pub lift: i64
+    pub is_hidden: bool
+}
+
+pub struct Motion {
+    before: engine.State
+    after: engine.State
+    /// The corners of the walk. Zeo goes sideways first, then up or down.
+    route: Vec<engine.Point>
+    clock: f64
+}
+
+pub fn Actor.standing(at: engine.Point) -> Actor {
+    Actor { x: at.x * TILE + TILE / 2, y: at.y * TILE + STANDING_LINE, direction: .South, frame: 0, sunk: 0, lift: 0, is_hidden: false }
+}
+
+pub fn Motion.new(before: engine.State, after: engine.State, is_walk: bool) -> Motion {
+    let corner = engine.Point { x: after.zeo.x, y: before.zeo.y }
+    Motion { before, after, route: if is_walk { [before.zeo, corner, after.zeo] } else { [after.zeo] }, clock: 0.0 }
+}
+
+priv fn span(a: engine.Point, b: engine.Point) -> i64 { std.num.max(a.x - b.x, b.x - a.x) + std.num.max(a.y - b.y, b.y - a.y) }
+
+pub fn Motion.tiles(m: Motion) -> i64 {
+    let total: i64 = 0
+    for i in 1..m.route.len() { total += span(m.route[i - 1], m.route[i]) }
+    total
+}
+
+/// When Zeo arrives and says something.
+pub fn Motion.arrival(m: Motion) -> f64 { std.f64.max(m.tiles().to_f64() * SECONDS_PER_TILE, SHORTEST_TURN) }
+
+pub fn Motion.length(m: Motion) -> f64 {
+    let is_dramatic = m.after.ending == .Win || m.after.ending == .Hole
+    m.arrival() + (if is_dramatic { ENDING_SECONDS } else { 0.0 })
+}
+
+priv fn direction_between(a: engine.Point, b: engine.Point) -> engine.Direction {
+    if b.x > a.x { return .East }
+    if b.x < a.x { return .West }
+    if b.y < a.y { .North } else { .South }
+}
+
+/// Zeo on its way, `walked` tiles from the start.
+priv fn Motion.walking(m: Motion, walked: f64) -> Actor {
+    let left = walked
+    for i in 1..m.route.len() {
+        let from = m.route[i - 1]
+        let to = m.route[i]
+        let tiles = span(from, to).to_f64()
+        if tiles > 0.0 && left <= tiles {
+            let share = left / tiles * TILE.to_f64()
+            let start = Actor.standing(from)
+            let frame = 1 + (m.clock * STEPS_PER_SECOND).to_u64() % WALK_FRAMES
+            return Actor {
+                x: start.x + ((to.x - from.x).to_f64() * share).to_i64(), y: start.y + ((to.y - from.y).to_f64() * share).to_i64()
+                direction: direction_between(from, to), frame, ..start
+            }
+        }
+        left -= tiles
+    }
+    Actor.standing(m.after.zeo)
+}
+
+/// Zeo in the moment after the last step.
+priv fn Motion.ended(m: Motion, seconds: f64) -> Actor {
+    let still = Actor.standing(m.after.zeo)
+    let share = std.f64.clamp(seconds / ENDING_SECONDS, 0.0, 1.0)
+    match m.after.ending {
+        .Hole => Actor { sunk: (share * FALL_DEPTH).to_i64(), is_hidden: share >= 1.0, ..still }
+        .Win => Actor { lift: (std.f64.abs(std.f64.sin(share * std.f64.TAU)) * HOP_HEIGHT).to_i64(), ..still }
+        _ => still
+    }
+}
+
+pub fn Motion.zeo(m: Motion) -> Actor {
+    if m.has_arrived() { return m.ended(m.clock - m.arrival()) }
+    if m.tiles() == 0 { return Actor.standing(m.after.zeo) }
+    m.walking(m.clock / SECONDS_PER_TILE)
+}
+
+/// The same motion, some seconds later.
+pub fn Motion.later(m: Motion, seconds: f64) -> Motion {
+    Motion { before: m.before, after: m.after, route: m.route.clone(), clock: m.clock + seconds }
+}
+
+pub fn Motion.has_arrived(m: Motion) -> bool { m.clock >= m.arrival() }
+
+pub fn Motion.is_over(m: Motion) -> bool { m.clock >= m.length() }
+
+/// How many tiles Zeo has stepped on so far.
+pub fn Motion.tiles_walked(m: Motion) -> i64 { std.num.min((m.clock / SECONDS_PER_TILE).to_i64() + 1, m.tiles()) }
+
+/// The self-image slides straight to its new place.
+pub fn Motion.ghost(m: Motion) -> Actor {
+    let from = Actor.standing(m.before.ghost)
+    let to = Actor.standing(m.after.ghost)
+    let share = std.f64.clamp(m.clock / m.arrival(), 0.0, 1.0)
+    Actor { x: from.x + ((to.x - from.x).to_f64() * share).to_i64(), y: from.y + ((to.y - from.y).to_f64() * share).to_i64(), ..to }
+}
+
+/// Every tile that Zeo stepped on.
+pub fn Motion.steps(m: Motion) -> Vec<engine.Point> {
+    let steps: Vec<engine.Point> = []
+    for i in 1..m.route.len() {
+        let step = direction_between(m.route[i - 1], m.route[i]).step()
+        for tile in 0..span(m.route[i - 1], m.route[i]) {
+            steps.push(engine.Point { x: m.route[i - 1].x + step.x * tile, y: m.route[i - 1].y + step.y * tile })
+        }
+    }
+    steps
+}
+
+pub fn Actor.box(a: Actor) -> Region {
+    Region { x: a.x - ZEO_WIDTH / 2, y: a.y - ZEO_FEET, width: ZEO_WIDTH, height: ZEO_HEIGHT }
+}
+
+priv fn row_of(direction: engine.Direction) -> i64 {
+    match direction {
+        .North => 0
+        .West => 1
+        .South => 2
+        .East => 3
+    }
+}
+
+pub fn Actor.part(a: Actor) -> [i64; 4] {
+    [ZEO[0] + a.frame.to_i64() * ZEO_WIDTH, ZEO[1] + row_of(a.direction) * ZEO_HEIGHT, ZEO_WIDTH, ZEO_HEIGHT]
+}

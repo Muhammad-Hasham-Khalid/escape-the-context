@@ -1,0 +1,148 @@
+/// A picture in memory. The browser only copies it to the screen.
+namespace web
+
+/// The most room that the browser gives the picture. See ROOM in web/public/main.js.
+pub const MOST_PIXELS: i64 = 2400000
+/// Mixing amounts go from 0 to FULL.
+pub const FULL: u32 = 256
+const OPAQUE: u32 = 0xff00_0000
+
+/// A box in pixels or in tiles.
+@derive(Copy, Eq, Show)
+pub struct Region { pub x: i64, pub y: i64, pub width: i64, pub height: i64 }
+
+pub struct Canvas {
+    pub width: i64
+    pub height: i64
+    pixels: Vec<u32>
+    /// The pictures from atlas.png, as 0xAARRGGBB. Empty until the browser has loaded them.
+    atlas: Vec<u32>
+    /// Nothing is drawn outside of this box.
+    clip: Region
+}
+
+/// How to draw a picture from the atlas.
+@derive(Copy)
+pub struct Look {
+    /// The color to mix in, and how much of it.
+    pub tint: u32
+    pub tint_amount: u32
+    pub opacity: u32
+    /// Leaves soft shadows out, for a picture that is drawn a second time.
+    pub is_solid_only: bool
+}
+
+pub const PLAIN: Look = Look { tint: 0, tint_amount: 0, opacity: 256, is_solid_only: false }
+
+pub fn Region.overlaps(a: Region, b: Region) -> bool {
+    a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+}
+
+pub fn Region.contains(r: Region, x: i64, y: i64) -> bool { x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height }
+
+pub fn Region.grown(r: Region, by: i64) -> Region {
+    Region { x: r.x - by, y: r.y - by, width: r.width + by * 2, height: r.height + by * 2 }
+}
+
+pub fn Canvas.new(width: i64, height: i64) -> Canvas {
+    let area = Region { x: 0, y: 0, width, height }
+    Canvas { width, height, pixels: Vec.filled((width * height).to_u64(), 0), atlas: [], clip: area }
+}
+
+/// Keeps the pictures that the browser decoded, given as RGBA bytes.
+pub fn Canvas.load_atlas(mut c: Canvas, rgba: [u32]) { c.atlas = [swap_red_and_blue(color) for color in rgba] }
+
+pub fn Canvas.has_atlas(c: Canvas) -> bool { c.atlas.len() == (ATLAS_WIDTH * ATLAS_HEIGHT).to_u64() }
+
+pub fn Canvas.resize(mut c: Canvas, width: i64, height: i64) {
+    c.width = width
+    c.height = height
+    c.pixels = Vec.filled((width * height).to_u64(), 0)
+    c.clip = c.area()
+}
+
+pub fn Canvas.area(c: Canvas) -> Region { Region { x: 0, y: 0, width: c.width, height: c.height } }
+
+/// Draws only inside a box until the next call.
+pub fn Canvas.limit(mut c: Canvas, box: Region) {
+    let left = std.num.clamp(box.x, 0, c.width)
+    let top = std.num.clamp(box.y, 0, c.height)
+    let right = std.num.clamp(box.x + box.width, left, c.width)
+    let bottom = std.num.clamp(box.y + box.height, top, c.height)
+    c.clip = Region { x: left, y: top, width: right - left, height: bottom - top }
+}
+
+priv fn swap_red_and_blue(color: u32) -> u32 { color & 0xff00_ff00 | (color & 0xff) << 16 | color >> 16 & 0xff }
+
+/// `share` is the part of `b`, from 0 to FULL.
+pub fn mix(a: u32, b: u32, share: u32) -> u32 {
+    let rest = FULL - share
+    let red_blue = (a & 0xff00ff) * rest + (b & 0xff00ff) * share
+    let green = (a & 0xff00) * rest + (b & 0xff00) * share
+    red_blue >> 8 & 0xff00ff | green >> 8 & 0xff00
+}
+
+/// A share from 0 to 1 as a mixing amount.
+pub fn amount(share: f64) -> u32 { (std.f64.clamp(share, 0.0, 1.0) * 256.0).to_u32() }
+
+/// The part of a box that may be drawn: left, right, top, bottom.
+priv fn Canvas.visible(c: Canvas, box: Region) -> [i64; 4] {
+    let right = c.clip.x + c.clip.width
+    let bottom = c.clip.y + c.clip.height
+    [
+        std.num.clamp(box.x, c.clip.x, right), std.num.clamp(box.x + box.width, c.clip.x, right),
+        std.num.clamp(box.y, c.clip.y, bottom), std.num.clamp(box.y + box.height, c.clip.y, bottom),
+    ]
+}
+
+/// A box in one color. `opacity` goes from 0 to FULL.
+pub fn Canvas.fill(mut c: Canvas, box: Region, color: u32, opacity: u32) {
+    let edge = c.visible(box)
+    for row in edge[2]..edge[3] {
+        for column in edge[0]..edge[1] {
+            let i = (row * c.width + column).to_u64()
+            c.pixels[i] = mix(c.pixels[i], color, opacity)
+        }
+    }
+}
+
+pub fn Canvas.ellipse(mut c: Canvas, x: i64, y: i64, radius_x: i64, radius_y: i64, color: u32, opacity: u32) {
+    for row in -radius_y..=radius_y {
+        let share = row.to_f64() / (radius_y.to_f64() + 0.5)
+        let half = std.f64.round(radius_x.to_f64() * std.f64.sqrt(1.0 - share * share)).to_i64()
+        c.fill(Region { x: x - half, y: y + row, width: half * 2 + 1, height: 1 }, color, opacity)
+    }
+}
+
+/// Draws a part of the atlas (x, y, width, height) with its upper left corner at `x`, `y`.
+pub fn Canvas.picture(mut c: Canvas, part: [i64; 4], x: i64, y: i64, look: Look) {
+    if !c.has_atlas() { return }
+    let edge = c.visible(Region { x, y, width: part[2], height: part[3] })
+    for row in edge[2]..edge[3] {
+        let source_row = (part[1] + row - y) * ATLAS_WIDTH + part[0] - x
+        for column in edge[0]..edge[1] {
+            let color = c.atlas[(source_row + column).to_u64()]
+            let alpha = color >> 24
+            if alpha == 0 || look.is_solid_only && alpha < 255 { continue }
+            let tinted = if look.tint_amount == 0 { color & 0xffffff } else { mix(color, look.tint, look.tint_amount) }
+            let cover = (alpha + 1) * look.opacity >> 8
+            let i = (row * c.width + column).to_u64()
+            c.pixels[i] = if cover >= FULL { tinted } else { mix(c.pixels[i], tinted, cover) }
+        }
+    }
+}
+
+/// A copy of the picture as it is now.
+pub fn Canvas.pixels_now(c: Canvas) -> Vec<u32> { c.pixels.clone() }
+
+/// Starts a new picture from an older one of the same size.
+pub fn Canvas.restore(mut c: Canvas, old: Vec<u32>) {
+    let count = std.num.min(old.len(), c.pixels.len())
+    for i in 0..count { c.pixels[i] = old[i] }
+}
+
+/// Copies the picture out as the RGBA bytes that a browser canvas wants.
+pub fn Canvas.present(c: Canvas, mut out: [u32]) {
+    let count = std.num.min(out.len(), c.pixels.len())
+    for i in 0..count { out[i] = OPAQUE | swap_red_and_blue(c.pixels[i]) }
+}
