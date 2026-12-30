@@ -66,8 +66,8 @@ priv fn chat(run: engine.Run, view_state: ConsoleView) -> str {
 /// Says why a prompt cannot be sent, so nobody has to guess.
 priv fn obstacle(level: engine.Level, state: engine.State, card: engine.Card) -> view str {
     if level.can_send(state, card) || state.ending != .Open { return "" }
-    if card.action != .Compact { return "Does not fit any more" }
-    if state.is_compacted { "Works once in a chat" } else { "Works from 50% context" }
+    if card.action != .Compact { return "Does not fit" }
+    if state.is_compacted { "Works once a chat" } else { "Needs 50% context" }
 }
 
 priv fn card_button(run: engine.Run, i: u64) -> str {
